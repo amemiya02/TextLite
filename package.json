@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "description": "TextLite - a light-weight, fast, cross-platform text editor",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",

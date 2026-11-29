@@ -16,6 +16,7 @@ A 3 MB installer, a window in well under a second, and the editing features you 
 [![Rust](https://img.shields.io/badge/Rust-backend-B7410E?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-UI-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![CodeMirror](https://img.shields.io/badge/CodeMirror-6-D30707?style=flat-square)](https://codemirror.net)
+[![License](https://img.shields.io/badge/license-MIT-5B5FEA?style=flat-square)](LICENSE)
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -198,3 +199,7 @@ TextLite stands on [Tauri](https://tauri.app), [CodeMirror](https://codemirror.n
 [chardetng](https://github.com/hsivonen/chardetng) for encodings, and the
 [ignore](https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore) and
 [regex](https://github.com/rust-lang/regex) crates for search.
+
+## License
+
+TextLite is released under the [MIT License](LICENSE).
