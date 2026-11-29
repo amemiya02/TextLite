@@ -23,6 +23,10 @@ export interface QuickPickOptions {
   onHighlight?(item: PickItem | null): void;
   onCancel?(): void;
   emptyText?(query: string): string;
+  /** Row to select after the list is (re)built; defaults to the first. */
+  initialIndex?(items: PickItem[], query: string): number;
+  /** Most rows to render (default 100). */
+  maxItems?: number;
 }
 
 export interface QuickPickHandle {
@@ -77,7 +81,7 @@ export function openQuickPick(options: QuickPickOptions): QuickPickHandle {
   }
 
   function render(): void {
-    items = options.provide(input.value).slice(0, MAX_RENDERED);
+    items = options.provide(input.value).slice(0, options.maxItems ?? MAX_RENDERED);
     rows = items.map((item, i) => {
       const row = h(
         "div",
@@ -103,7 +107,8 @@ export function openQuickPick(options: QuickPickOptions): QuickPickHandle {
     }
     list.scrollTop = 0;
     selected = 0;
-    select(0);
+    const initial = options.initialIndex?.(items, input.value) ?? 0;
+    select(initial >= 0 && initial < rows.length ? initial : 0);
   }
 
   let closed = false;

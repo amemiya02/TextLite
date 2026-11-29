@@ -1,6 +1,7 @@
 // Shown in the editor area when no document is open.
 
-import { getCommand, keyLabel, runCommand } from "../core/commands";
+import { commandKey, getCommand, keyLabel, runCommand } from "../core/commands";
+import { settings } from "../core/settings";
 import { basename, dirname, h } from "../core/util";
 import { workspace } from "../core/workspace";
 
@@ -31,7 +32,7 @@ export function createWelcome(): HTMLElement {
           "button",
           { class: "welcome-action", type: "button", onClick: () => runCommand(id) },
           h("span", null, command.title.replace("…", "")),
-          h("kbd", null, keyLabel(command.key ?? command.keyHint)),
+          h("kbd", null, keyLabel(commandKey(command))),
         );
       }).filter((x): x is HTMLButtonElement => x != null),
     );
@@ -52,6 +53,10 @@ export function createWelcome(): HTMLElement {
   workspace.events.on("active", (doc) => {
     el.hidden = doc != null;
     if (!doc) render();
+  });
+  // The shortcuts shown next to the actions can be changed in the settings.
+  settings.onChange((changed) => {
+    if (changed.includes("keybindings") && !el.hidden) render();
   });
   el.hidden = workspace.active != null;
   render();

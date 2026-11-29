@@ -4,6 +4,26 @@ All notable changes to TextLite are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-11-29
+
+### Added
+
+- **Go to Symbol** (`Ctrl+R`, or `@` in the palette): the functions, classes, headings and
+  sections of the current file, for about 60 languages. The editor previews each symbol as you
+  move through the list.
+- **Bookmarks**: toggle with `Ctrl+F2`, jump with `F2` / `Shift+F2`, list or clear them from the
+  Go menu. They follow the text as you edit and are restored with the session.
+- **Find in selection** (`Alt+L` in the find bar): searching and replacing stay inside the text
+  that was selected.
+- **List all matches** (`Alt+A` in the find bar): every match in the file in one list, with a
+  preview of each.
+- **Custom keyboard shortcuts**: **Preferences: Keyboard Shortcuts** records a new key combination
+  for any command, and the `keybindings` setting holds the result.
+
+### Fixed
+
+- Browser shortcuts such as reload no longer get through while a dialog is open.
+
 ## [0.1.2] - 2026-11-29
 
 ### Added
@@ -59,6 +79,7 @@ First public release.
 - Single-instance behaviour and file associations for common text formats.
 - Windows x64 installers (NSIS setup program and MSI).
 
+[0.2.0]: https://github.com/amemiya02/TextLite/releases/tag/v0.2.0
 [0.1.2]: https://github.com/amemiya02/TextLite/releases/tag/v0.1.2
 [0.1.1]: https://github.com/amemiya02/TextLite/releases/tag/v0.1.1
 [0.1.0]: https://github.com/amemiya02/TextLite/releases/tag/v0.1.0

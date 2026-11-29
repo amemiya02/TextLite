@@ -1,7 +1,7 @@
 // Builds the window: menu bar, sidebar (explorer / search), tabs, editor, status bar.
 
 import type { UiApi } from "../appCommands";
-import { keyLabel } from "../core/commands";
+import { commandKey, getCommand, keyLabel } from "../core/commands";
 import { settings } from "../core/settings";
 import { clamp, h, icon } from "../core/util";
 import { workspace } from "../core/workspace";
@@ -26,17 +26,28 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
   const search = createSearchView();
   const views: Record<SidebarView, HTMLElement> = { explorer: explorer.el, search: search.el };
   const switches: Record<SidebarView, HTMLButtonElement> = {
-    explorer: switchButton("explorer", "files", `Explorer (${keyLabel("Mod+Shift+E")})`),
-    search: switchButton("search", "search", `Search in Files (${keyLabel("Mod+Shift+F")})`),
+    explorer: switchButton("explorer", "files"),
+    search: switchButton("search", "search"),
   };
   let currentView: SidebarView = workspace.uiState.sidebarView === "search" ? "search" : "explorer";
 
-  function switchButton(view: SidebarView, iconName: string, title: string): HTMLButtonElement {
-    return h(
-      "button",
-      { class: "sidebar-switch-button", type: "button", title, "aria-label": title, onClick: () => pickView(view) },
-      icon(iconName),
-    );
+  function switchButton(view: SidebarView, iconName: string): HTMLButtonElement {
+    return h("button", { class: "sidebar-switch-button", type: "button", onClick: () => pickView(view) }, icon(iconName));
+  }
+
+  /** Button titles name the shortcut, which the user can change. */
+  function syncTitles(): void {
+    const titled: [HTMLButtonElement, string, string][] = [
+      [switches.explorer, "Explorer", "view.explorer"],
+      [switches.search, "Search in Files", "find.inFiles"],
+      [toggle, "Toggle Sidebar", "view.sidebar"],
+    ];
+    for (const [button, text, command] of titled) {
+      const key = keyLabel(commandKey(getCommand(command)));
+      const title = key ? `${text} (${key})` : text;
+      button.title = title;
+      button.setAttribute("aria-label", title);
+    }
   }
 
   /** A click on a view's button opens it; a click on the open one collapses the sidebar. */
@@ -67,18 +78,12 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
     }
   }
 
-  const toggleTitle = `Toggle Sidebar (${keyLabel("Mod+B")})`;
   const toggle = h(
     "button",
-    {
-      class: "sidebar-switch-button sidebar-toggle",
-      type: "button",
-      title: toggleTitle,
-      "aria-label": toggleTitle,
-      onClick: () => settings.toggle("showSidebar"),
-    },
+    { class: "sidebar-switch-button sidebar-toggle", type: "button", onClick: () => settings.toggle("showSidebar") },
     icon("sidebar"),
   );
+  syncTitles();
   const switchBar = h(
     "div",
     { class: "sidebar-switch", role: "toolbar", "aria-label": "Sidebar views" },
@@ -104,6 +109,7 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
   syncCollapsed();
   settings.onChange((changed) => {
     if (changed.includes("showSidebar")) syncCollapsed();
+    if (changed.includes("keybindings")) syncTitles();
   });
 
   const sidebar = h("aside", { class: "sidebar" }, switchBar, explorer.el, search.el);

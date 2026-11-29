@@ -3,7 +3,7 @@ import "./styles/app.css";
 
 import { menuDefinitions, registerAppCommands } from "./appCommands";
 import { backend, initBackend } from "./core/backend";
-import { handleGlobalKeydown, runCommand } from "./core/commands";
+import { handleGlobalKeydown, runCommand, setKeyOverrides } from "./core/commands";
 import { settings, type Settings } from "./core/settings";
 import { basename, errorMessage } from "./core/util";
 import { workspace } from "./core/workspace";
@@ -53,6 +53,22 @@ async function start(): Promise<void> {
     showSidebar: (view) => layout.showSidebar(view),
     focusSearch: (query) => layout.focusSearch(query),
   });
+  // The user's shortcuts go in before anything shows a shortcut, and again
+  // whenever they change. A bad entry is reported, never fatal.
+  const applyKeybindings = (report: boolean) => {
+    const problems = setKeyOverrides(settings.get("keybindings"));
+    if (problems.length === 0) return;
+    console.warn("keybindings:", problems);
+    if (report) {
+      const more = problems.length > 2 ? ` (and ${problems.length - 2} more)` : "";
+      toast(`Some keyboard shortcuts in the settings were ignored: ${problems.slice(0, 2).join("; ")}${more}.`, { type: "warning" });
+    }
+  };
+  applyKeybindings(false);
+  settings.onChange((changed) => {
+    if (changed.includes("keybindings")) applyKeybindings(true);
+  });
+
   layout = createLayout(document.getElementById("app")!, menuDefinitions);
   applySettings();
   settings.onChange(applySettings);

@@ -179,6 +179,10 @@ const ICONS: Record<string, string> = {
   replaceAll:
     '<path d="M2 3.5h8.5a2.5 2.5 0 0 1 0 5H8"/><path d="m10 6-2.5 2.5L10 11"/><path d="M2 13h10"/>',
   selectAll: '<path d="M2.5 4h11M2.5 8h11M2.5 12h7"/>',
+  inSelection:
+    '<path d="M5 3H3.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1H5M11 3h1.5a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H11"/><path d="M6 6.5h4M6 9.5h4"/>',
+  list:
+    '<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><circle cx="2.7" cy="4" r=".7"/><circle cx="2.7" cy="8" r=".7"/><circle cx="2.7" cy="12" r=".7"/>',
   clear: '<path d="M2.5 4h11M2.5 8h7M2.5 12h4"/><path d="m10.5 10 3.5 3.5M14 10l-3.5 3.5"/>',
   more: '<circle cx="3.5" cy="8" r=".9"/><circle cx="8" cy="8" r=".9"/><circle cx="12.5" cy="8" r=".9"/>',
 };

@@ -38,6 +38,11 @@ export interface Settings {
   sidebarWidth: number;
   showStatusBar: boolean;
   showMenuBar: boolean;
+  /**
+   * Shortcut overrides: command id -> key combination such as "Ctrl+Shift+K".
+   * An empty string removes the command's shortcut.
+   */
+  keybindings: Record<string, string>;
 }
 
 export const DEFAULT_FONT =
@@ -72,6 +77,7 @@ export const defaults: Settings = {
   sidebarWidth: 250,
   showStatusBar: true,
   showMenuBar: true,
+  keybindings: {},
 };
 
 const RANGES: Partial<Record<keyof Settings, [number, number]>> = {
@@ -87,6 +93,21 @@ const ENUMS: Partial<Record<keyof Settings, readonly string[]>> = {
   defaultEol: ["auto", "lf", "crlf"],
 };
 
+const MAX_MAP_ENTRIES = 500;
+
+/** Keeps the string-valued entries of a JSON object, in a stable key order. */
+function stringMap(input: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of Object.keys(input).sort().slice(0, MAX_MAP_ENTRIES)) {
+    const value = input[name];
+    if (typeof value === "string" && value.length <= 80) out[name] = value.trim();
+  }
+  return out;
+}
+
+const same = (a: unknown, b: unknown) =>
+  a === b || (typeof a === "object" && typeof b === "object" && JSON.stringify(a) === JSON.stringify(b));
+
 /** Returns a complete, valid Settings object; unknown keys and bad values are dropped. */
 export function sanitize(input: unknown): Settings {
   const out: Record<string, unknown> = { ...defaults };
@@ -95,6 +116,10 @@ export function sanitize(input: unknown): Settings {
       const value = (input as Record<string, unknown>)[key];
       const fallback = defaults[key];
       if (typeof value !== typeof fallback) continue;
+      if (typeof fallback === "object") {
+        if (value && !Array.isArray(value)) out[key] = stringMap(value as Record<string, unknown>);
+        continue;
+      }
       if (typeof value === "number") {
         if (!Number.isFinite(value)) continue;
         const range = RANGES[key];
@@ -149,7 +174,7 @@ class SettingsStore {
   /** Replaces all settings (e.g. from the edited Settings.json). */
   replace(next: unknown): void {
     const clean = sanitize(next);
-    const changed = (Object.keys(defaults) as (keyof Settings)[]).filter((k) => clean[k] !== this.current[k]);
+    const changed = (Object.keys(defaults) as (keyof Settings)[]).filter((k) => !same(clean[k], this.current[k]));
     if (changed.length === 0) return;
     this.current = clean;
     this.persist();

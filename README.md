@@ -77,7 +77,9 @@ Notes for macOS:
 
 - Syntax highlighting for 140+ languages. Grammars load on demand, so you only pay for what you open.
 - Multiple cursors: `Ctrl+D`, `Ctrl+Shift+L`, `Ctrl+Alt+↑/↓`, and `Alt`+drag for column selection.
-- Find and replace with regex, whole-word and case options, and a live match count.
+- Find and replace with regex, whole-word and case options, and a live match count. Limit a
+  search or a replace to the selected text, or list every match in the file and jump to one.
+- Bookmarks: mark lines, cycle through them, and find them still there after a restart.
 - Code folding, bracket matching, auto-closing brackets, indent guides, and a minimap.
 - Word completion, comment toggling, and line operations: move, duplicate, join, sort, remove
   duplicates, change case.
@@ -98,6 +100,8 @@ Notes for macOS:
 - **Hot exit.** Quit at any time; unsaved buffers come back on the next launch.
 - **Session restore** loads tabs lazily, so startup time does not grow with the number of tabs.
 - **Go to File** (`Ctrl+P`) with fuzzy matching and `file:line` jumps.
+- **Go to Symbol** (`Ctrl+R`, or `@` in the palette): functions, classes, headings and sections
+  of the current file, for about 60 languages, with a live preview as you move through the list.
 - **Find in Files** and **Replace in Files**: multi-threaded, `.gitignore`-aware, streamed
   results, include and exclude globs.
 - **Command palette** (`Ctrl+Shift+P`) for every action.
@@ -111,6 +115,8 @@ Notes for macOS:
   signature and installs it when you say so. Turn the check off with `"checkForUpdates": false`.
 - Single instance: opening a file from the shell reuses the running window.
 - Settings are a JSON file you edit in the editor (`Ctrl+,`).
+- Custom shortcuts: **Preferences: Keyboard Shortcuts** records a new key combination for any
+  command, or edit `"keybindings"` in the settings file.
 
 <div align="center">
 <img src="docs/screenshot-palette.png" width="720" alt="The command palette open over the editor">
@@ -140,14 +146,16 @@ The table shows the Windows and Linux bindings. On macOS, `Cmd` generally takes 
 | Action | Shortcut |
 | --- | --- |
 | Command palette | `Ctrl+Shift+P` or `F1` |
-| Go to file / line | `Ctrl+P` / `Ctrl+G` |
+| Go to file / symbol / line | `Ctrl+P` / `Ctrl+R` / `Ctrl+G` |
 | New / open / open folder | `Ctrl+N` / `Ctrl+O` / `Ctrl+Shift+O` |
 | Save / save as | `Ctrl+S` / `Ctrl+Shift+S` |
 | Close tab / reopen closed tab | `Ctrl+W` / `Ctrl+Shift+T` |
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Jump to tab 1–9 | `Alt+1` … `Alt+9` |
 | Find / replace | `Ctrl+F` / `Ctrl+H` |
+| Find in selection / list all matches (in the find bar) | `Alt+L` / `Alt+A` |
 | Find in files | `Ctrl+Shift+F` |
+| Toggle bookmark / next / previous | `Ctrl+F2` / `F2` / `Shift+F2` |
 | Add next occurrence / select all occurrences | `Ctrl+D` / `Ctrl+Shift+L` |
 | Add cursor above / below | `Ctrl+Alt+↑` / `Ctrl+Alt+↓` |
 | Toggle comment | `Ctrl+/` |
@@ -156,6 +164,19 @@ The table shows the Windows and Linux bindings. On macOS, `Cmd` generally takes 
 | Toggle sidebar / word wrap | `Ctrl+B` / `Alt+Z` |
 | Zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Settings | `Ctrl+,` |
+
+These are the defaults. To change one, run **Preferences: Keyboard Shortcuts** from the command
+palette, or add it to the settings file:
+
+```json
+"keybindings": {
+  "edit.duplicateLine": "Ctrl+D",
+  "selection.nextOccurrence": ""
+}
+```
+
+An empty string removes a shortcut. The editor's built-in keys (undo, move line, and so on)
+keep working next to a shortcut you add for the same command.
 
 ## Build from source
 
@@ -201,8 +222,10 @@ working on the interface.
 src/                 UI (TypeScript, no framework)
   core/              backend bridge, workspace (documents, session), settings, commands
   updater.ts         update check, download and install
-  editor/            CodeMirror setup, find bar, language detection, text commands
-  ui/                tabs, explorer, search view, palette, menus, dialogs, status bar
+  editor/            CodeMirror setup, find bar, bookmarks, symbols, language detection,
+                     text commands
+  ui/                tabs, explorer, search view, palette, menus, dialogs, status bar,
+                     keyboard-shortcut editor
   styles/            app chrome and colour themes (CSS variables)
 src-tauri/src/       Rust backend
   main.rs            file I/O, atomic writes, state store, single instance, launch arguments

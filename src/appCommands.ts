@@ -25,15 +25,18 @@ import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { backend } from "./core/backend";
 import { registerCommands, type Command } from "./core/commands";
+import { bookmarkLines, clearBookmarks, gotoBookmark, toggleBookmark } from "./editor/bookmarks";
 import { settings, type Settings } from "./core/settings";
 import { clamp, errorMessage, isMac, isWindows } from "./core/util";
 import { workspace } from "./core/workspace";
-import { openFind } from "./editor/findPanel";
+import { listMatches, openFind } from "./editor/findPanel";
 import { languageNames } from "./editor/languages";
 import * as text from "./editor/textCommands";
 import { applyTheme, themes } from "./themes";
 import { checkForUpdates } from "./updater";
 import { confirmDialog, toast } from "./ui/dialogs";
+import { openKeybindings } from "./ui/keybindings";
+import { pickLocation } from "./ui/locations";
 import { openMenu } from "./ui/menu";
 import type { MenuDefinition } from "./ui/menubar";
 import { openPalette, openRecent } from "./ui/palette";
@@ -227,6 +230,31 @@ async function pickTheme(): Promise<void> {
   else preview(original);
 }
 
+function jumpToBookmark(direction: 1 | -1): void {
+  if (!hasDoc()) return;
+  if (!gotoBookmark(workspace.view, direction)) toast("This file has no bookmarks. Add one with Toggle Bookmark.");
+  workspace.view.focus();
+}
+
+function listBookmarks(): void {
+  if (!hasDoc()) return;
+  const view = workspace.view;
+  const { state } = view;
+  const here = state.doc.lineAt(state.selection.main.head).number;
+  const lines = bookmarkLines(state);
+  pickLocation(view, {
+    placeholder: "Go to bookmark",
+    emptyText: "This file has no bookmarks",
+    maxItems: 1000,
+    initial: Math.max(0, lines.findIndex((n) => n >= here)),
+    items: lines.map((n) => {
+      const line = state.doc.line(n);
+      const text = line.text.trim().slice(0, 160).replace(/\t/g, " ");
+      return { label: text || "(empty line)", hint: `:${n}`, from: line.from, to: line.from };
+    }),
+  });
+}
+
 async function about(): Promise<void> {
   const info = await backend.appInfo();
   await confirmDialog({
@@ -326,6 +354,7 @@ export function registerAppCommands(ui: UiApi): void {
     { id: "find.replace", title: "Replace…", category: "Find", key: isMac ? "Mod+Alt+F" : "Mod+H", enabled: hasDoc, run: () => openFind(workspace.view, true) },
     { id: "find.next", title: "Find Next", category: "Find", key: "F3", enabled: hasDoc, run: () => findNext(workspace.view) },
     { id: "find.previous", title: "Find Previous", category: "Find", key: "Shift+F3", enabled: hasDoc, run: () => findPrevious(workspace.view) },
+    { id: "find.listMatches", title: "List All Matches in File", category: "Find", enabled: hasDoc, run: () => listMatches(workspace.view) },
     {
       id: "find.inFiles",
       title: "Find in Files…",
@@ -364,6 +393,12 @@ export function registerAppCommands(ui: UiApi): void {
     // ---- Go ----
     { id: "go.file", title: "Go to File…", category: "Go", key: "Mod+P", hidden: true, run: () => openPalette("") },
     { id: "go.line", title: "Go to Line…", category: "Go", key: "Mod+G", enabled: hasDoc, hidden: true, run: () => openPalette(":") },
+    { id: "go.symbol", title: "Go to Symbol…", category: "Go", key: "Mod+R", enabled: hasDoc, run: () => openPalette("@") },
+    { id: "bookmarks.toggle", title: "Toggle Bookmark", category: "Bookmarks", key: "Mod+F2", when: "editor", enabled: hasDoc, run: editor(toggleBookmark) },
+    { id: "bookmarks.next", title: "Next Bookmark", category: "Bookmarks", key: "F2", when: "editor", enabled: hasDoc, run: () => jumpToBookmark(1) },
+    { id: "bookmarks.previous", title: "Previous Bookmark", category: "Bookmarks", key: "Shift+F2", when: "editor", enabled: hasDoc, run: () => jumpToBookmark(-1) },
+    { id: "bookmarks.list", title: "List Bookmarks…", category: "Bookmarks", enabled: hasDoc, run: listBookmarks },
+    { id: "bookmarks.clear", title: "Clear Bookmarks", category: "Bookmarks", enabled: hasDoc, run: editor(clearBookmarks) },
     { id: "go.bracket", title: "Go to Matching Bracket", category: "Go", keyHint: "Mod+Shift+\\", enabled: hasDoc, run: editor(cursorMatchingBracket) },
     { id: "go.nextTab", title: "Next Tab", category: "Go", key: "Mod+Tab", altKeys: ["Mod+PageDown"], run: () => workspace.activateOffset(1) },
     { id: "go.previousTab", title: "Previous Tab", category: "Go", key: "Mod+Shift+Tab", altKeys: ["Mod+PageUp"], run: () => workspace.activateOffset(-1) },
@@ -381,7 +416,7 @@ export function registerAppCommands(ui: UiApi): void {
     // ---- Preferences / Help ----
     { id: "prefs.settings", title: "Open Settings", category: "Preferences", key: "Mod+,", run: () => workspace.openSettings() },
     { id: "prefs.resetSettings", title: "Reset All Settings to Defaults", category: "Preferences", run: () => settings.replace({}) },
-    { id: "help.shortcuts", title: "Keyboard Shortcuts", category: "Help", hidden: true, run: () => openPalette(">") },
+    { id: "prefs.keybindings", title: "Keyboard Shortcuts…", category: "Preferences", run: () => openKeybindings() },
     { id: "help.checkUpdates", title: "Check for Updates…", category: "Help", run: () => checkForUpdates(true) },
     { id: "help.about", title: "About TextLite", category: "Help", run: about },
   ];
@@ -399,6 +434,7 @@ export function registerAppCommands(ui: UiApi): void {
         { command: "selection.nextOccurrence" },
         "separator",
         { command: "edit.toggleComment" },
+        { command: "bookmarks.toggle" },
         { command: "find.inFiles" },
         "separator",
         { command: "file.copyPath", label: "Copy File Path" },
@@ -434,6 +470,7 @@ export const menuDefinitions: MenuDefinition[] = [
       { command: "file.closeFolder" },
       "separator",
       { command: "prefs.settings", label: "Settings" },
+      { command: "prefs.keybindings" },
       "separator",
       { command: "app.quit" },
     ],
@@ -487,6 +524,7 @@ export const menuDefinitions: MenuDefinition[] = [
       { command: "find.replace" },
       { command: "find.next" },
       { command: "find.previous" },
+      { command: "find.listMatches" },
       "separator",
       { command: "find.inFiles" },
     ],
@@ -520,8 +558,15 @@ export const menuDefinitions: MenuDefinition[] = [
     label: "Go",
     entries: [
       { command: "go.file" },
+      { command: "go.symbol" },
       { command: "go.line" },
       { command: "go.bracket" },
+      "separator",
+      { command: "bookmarks.toggle" },
+      { command: "bookmarks.next" },
+      { command: "bookmarks.previous" },
+      { command: "bookmarks.list" },
+      { command: "bookmarks.clear" },
       "separator",
       { command: "go.nextTab" },
       { command: "go.previousTab" },
@@ -531,7 +576,8 @@ export const menuDefinitions: MenuDefinition[] = [
   {
     label: "Help",
     entries: [
-      { command: "view.palette", label: "All Commands and Shortcuts…" },
+      { command: "view.palette", label: "All Commands…" },
+      { command: "prefs.keybindings" },
       { command: "prefs.settings" },
       "separator",
       { command: "help.checkUpdates" },

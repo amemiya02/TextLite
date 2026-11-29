@@ -234,7 +234,7 @@ export function createWebBackend(): Backend {
     },
 
     async appInfo() {
-      return { version: "0.1.2", os: "browser", arch: "preview", debug: true };
+      return { version: "0.2.0", os: "browser", arch: "preview", debug: true };
     },
     async checkForUpdate() {
       // Set localStorage["textlite:mock-update"] to a version to try the update flow.
@@ -242,7 +242,7 @@ export function createWebBackend(): Backend {
       if (!version) return null;
       return {
         version,
-        currentVersion: "0.1.2",
+        currentVersion: "0.2.0",
         notes: "",
         async download(onProgress) {
           const total = 4_000_000;

@@ -25,7 +25,8 @@ export function modalOpen(): boolean {
   return openModals > 0;
 }
 
-function runModal<T>(build: (dialog: HTMLDialogElement, close: (value: T) => void) => void, cancelValue: T): Promise<T> {
+/** Shows a modal dialog whose content `build` fills in; resolves with what it passes to `close`. */
+export function runModal<T>(build: (dialog: HTMLDialogElement, close: (value: T) => void) => void, cancelValue: T): Promise<T> {
   return new Promise((resolve) => {
     const dialog = h("dialog", { class: "modal" });
     const previousFocus = document.activeElement as HTMLElement | null;

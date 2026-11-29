@@ -149,6 +149,10 @@ input::placeholder {
 .icon-button:active {
   background: var(--active);
 }
+.icon-button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 
 .button {
   height: 28px;
@@ -1059,9 +1063,41 @@ input::placeholder {
 }
 .modal-buttons {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   margin-top: 18px;
+}
+
+/* The box that records a key combination in the shortcut dialog. */
+.key-capture {
+  display: grid;
+  place-items: center;
+  min-height: 54px;
+  margin: 12px 0 8px;
+  padding: 0 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--fg-muted);
+  outline: none;
+  user-select: none;
+}
+.key-capture:focus {
+  border-color: var(--accent);
+  border-style: solid;
+}
+.key-capture.has-key {
+  color: var(--fg);
+  font: 600 16px/1 var(--ed-font);
+  letter-spacing: 0.02em;
+}
+.key-capture-note {
+  min-height: 36px;
+  font-size: 12px;
+}
+.key-capture-note.problem {
+  color: var(--danger);
 }
 
 .toasts {

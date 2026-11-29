@@ -4,6 +4,7 @@
 
 import { EditorSelection, Text, type EditorState, type StateEffect, type TransactionSpec } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
+import { bookmarkLines, bookmarksChanged, withBookmarks } from "../editor/bookmarks";
 import { cmp, createState, detectIndent, initEditor, settingsEffects, type DocConfig } from "../editor/extensions";
 import { detectLanguage, findLanguage, PLAIN } from "../editor/languages";
 import { trimTrailingWhitespaceChanges } from "../editor/textCommands";
@@ -54,7 +55,7 @@ export interface Doc {
   /** Has a path but has never been written (e.g. `textlite newfile.txt`). */
   unsavedNew: boolean;
   saving: boolean;
-  restore: { cursor: number; hasBackup: boolean } | null;
+  restore: { cursor: number; hasBackup: boolean; bookmarks?: number[] } | null;
   loading?: Promise<boolean> | null;
   backupTimer?: ReturnType<typeof setTimeout>;
   autoSaveTimer?: ReturnType<typeof setTimeout>;
@@ -98,6 +99,8 @@ interface SessionTab {
   eol: Eol;
   metaDirty?: boolean;
   language: string | null;
+  /** 1-based numbers of the bookmarked lines. */
+  bookmarks?: number[];
 }
 
 type WorkspaceEvents = {
@@ -164,6 +167,7 @@ class Workspace {
       this.scheduleAutoSave(doc);
     }
     if (update.docChanged || update.selectionSet) this.events.emit("cursor", undefined);
+    if (bookmarksChanged(update.startState, update.state)) this.touchSession();
   }
 
   private refreshDirty(doc: Doc): void {
@@ -230,7 +234,10 @@ class Workspace {
         doc.insertSpaces = guess.spaces;
       }
     }
+    // Bookmarks survive a reload from disk, as far as the lines still exist.
+    const marks = doc.state ? bookmarkLines(doc.state) : [];
     doc.state = createState(text, settings.value, this.config(doc), currentTheme().dark);
+    if (marks.length) doc.state = doc.state.update({ effects: withBookmarks(marks) }).state;
     doc.saved = doc.state.doc;
     doc.dirty = false;
     doc.metaDirty = false;
@@ -528,7 +535,10 @@ class Workspace {
       doc.dirty = true;
     }
     const cursor = clamp(restore.cursor, 0, doc.state!.doc.length);
-    doc.state = doc.state!.update({ selection: EditorSelection.cursor(cursor) }).state;
+    doc.state = doc.state!.update({
+      selection: EditorSelection.cursor(cursor),
+      effects: withBookmarks(restore.bookmarks ?? []),
+    }).state;
     doc.restore = null;
     this.events.emit("tabs", undefined);
     return true;
@@ -961,6 +971,7 @@ class Workspace {
         eol: d.eol,
         metaDirty: d.metaDirty,
         language: d.languageLocked ? d.language : null,
+        bookmarks: d.state ? bookmarkLines(d.state) : (d.restore?.bookmarks ?? []),
       }));
     const data = {
       version: 1,
@@ -1010,7 +1021,11 @@ class Workspace {
         bom: !!tab.bom,
         encodingForced: !!tab.encodingForced,
         eol: tab.eol === "crlf" || tab.eol === "lf" ? tab.eol : this.defaultEol(),
-        restore: { cursor: Number(tab.cursor) || 0, hasBackup },
+        restore: {
+          cursor: Number(tab.cursor) || 0,
+          hasBackup,
+          bookmarks: Array.isArray(tab.bookmarks) ? tab.bookmarks.filter((n) => Number.isInteger(n)).slice(0, 5000) : [],
+        },
       });
       if (tab.language) {
         doc.language = tab.language;

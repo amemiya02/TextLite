@@ -353,6 +353,56 @@ try {
     await w.openPath(${js(p("sub", "code.rs"))});
     await new Promise(r => setTimeout(r, 600));`);
   await cdp.screenshot("native-code.png");
+
+  // 7a. Go to Symbol, find in selection, bookmarks and a custom shortcut, on code.rs.
+  const nav = await cdp.run(`
+    const { workspace: w, runCommand, settings } = window.textlite;
+    const view = w.view;
+    const wait = (ms) => new Promise(r => setTimeout(r, ms));
+    const press = (target, key, code, mods = {}) =>
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true, ...mods }));
+    const lineNo = () => view.state.doc.lineAt(view.state.selection.main.head).number;
+
+    await runCommand("go.symbol"); await wait(150);
+    const symbols = [...document.querySelectorAll(".quickpick-item .quickpick-label")].map(e => e.textContent);
+    press(document.querySelector(".quickpick-input"), "Enter", "Enter"); await wait(100);
+    const picked = view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to);
+
+    // Replace in Files turned "needle" into "pin" earlier; line 2 has it twice and no other line does.
+    const l2 = view.state.doc.line(2);
+    view.dispatch({ selection: { anchor: l2.from, head: l2.from + 11 } }); view.focus();
+    await runCommand("find.find"); await wait(150);
+    const input = view.dom.querySelector(".find-input");
+    input.value = "pin"; input.dispatchEvent(new Event("input")); await wait(150);
+    const all = view.dom.querySelector(".find-count").textContent;
+    view.dispatch({ selection: { anchor: l2.from, head: l2.from + 11 } });
+    press(input, "l", "KeyL", { altKey: true }); await wait(200);
+    const scoped = view.dom.querySelector(".find-count").textContent;
+    press(input, "Escape", "Escape"); await wait(100);
+
+    view.dispatch({ selection: { anchor: view.state.doc.line(2).from } }); view.focus();
+    await runCommand("bookmarks.toggle");
+    view.dispatch({ selection: { anchor: view.state.doc.line(3).from } });
+    await runCommand("bookmarks.toggle");
+    view.dispatch({ selection: { anchor: 0 } });
+    await runCommand("bookmarks.next"); const first = lineNo();
+    await runCommand("bookmarks.next"); const second = lineNo();
+    const marked = view.dom.querySelectorAll(".cm-lineNumbers .cm-bookmarkGutter").length;
+
+    // Rebind Duplicate Line to Ctrl+D and press it.
+    settings.set({ keybindings: { "edit.duplicateLine": "Ctrl+D" } }); await wait(100);
+    view.dispatch({ selection: { anchor: 0 } }); view.focus();
+    const lines = view.state.doc.lines;
+    press(view.contentDOM, "d", "KeyD", { ctrlKey: true }); await wait(100);
+    const duplicated = view.state.doc.lines === lines + 1;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.line(2).from } });
+    settings.set({ keybindings: {} }); await wait(600);
+    return { symbols, picked, all, scoped, first, second, marked, duplicated, dirty: w.active.dirty };`);
+  check("Go to Symbol lists and jumps to a function", js(nav.symbols) === js(["main"]) && nav.picked === "main", js({ symbols: nav.symbols, picked: nav.picked }));
+  check("find in selection narrows the search", nav.all === "2 found" && nav.scoped === "1 found in selection", js({ all: nav.all, scoped: nav.scoped }));
+  check("bookmarks toggle and cycle", nav.first === 2 && nav.second === 3 && nav.marked === 2, js({ first: nav.first, second: nav.second, marked: nav.marked }));
+  check("a custom shortcut from the settings works", nav.duplicated === true && nav.dirty === false, js({ duplicated: nav.duplicated, dirty: nav.dirty }));
+
   await cdp.run(`window.textlite.workspace.newFile("unsaved scratch buffer"); await new Promise(r => setTimeout(r, 300));`);
 
   const second = launch([p("crlf.txt")]);
@@ -383,6 +433,17 @@ try {
     js(after.tabs),
   );
   check("session tabs load lazily", after.loaded <= 1, `${after.loaded} of ${after.tabs.length} tabs read from disk at startup`);
+  const marks = await cdp.run(`
+    const { workspace: w, runCommand } = window.textlite;
+    await w.activate(w.docs.find(d => d.name === "code.rs"));
+    await new Promise(r => setTimeout(r, 200));
+    w.view.dispatch({ selection: { anchor: 0 } });
+    const lineNo = () => w.view.state.doc.lineAt(w.view.state.selection.main.head).number;
+    await runCommand("bookmarks.next"); const first = lineNo();
+    await runCommand("bookmarks.next"); const second = lineNo();
+    await runCommand("bookmarks.clear");
+    return { first, second };`);
+  check("bookmarks come back after restart", marks.first === 2 && marks.second === 3, js(marks));
   await cdp.screenshot("native-restored.png");
 
   // Footprint: the app process plus the WebView2 processes it owns.

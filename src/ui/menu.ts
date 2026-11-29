@@ -1,7 +1,7 @@
 // Popup menus, used by the menu bar and by context menus. Menus never take
 // keyboard focus, so commands still act on whatever was focused before.
 
-import { getCommand, keyLabel, runCommand } from "../core/commands";
+import { commandKey, getCommand, keyLabel, runCommand } from "../core/commands";
 import { clamp, h, icon } from "../core/util";
 
 export type MenuEntry =
@@ -47,7 +47,7 @@ function resolve(entry: Exclude<MenuEntry, "separator">): ResolvedItem | null {
     if (!command) return null;
     return {
       label: entry.label ?? command.title,
-      key: keyLabel(command.key ?? command.keyHint),
+      key: keyLabel(commandKey(command)),
       checked: command.checked?.() ?? false,
       disabled: command.enabled ? !command.enabled() : false,
       danger: false,

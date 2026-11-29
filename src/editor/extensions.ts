@@ -19,7 +19,7 @@ import {
   indentUnit,
   syntaxHighlighting,
 } from "@codemirror/language";
-import { closeSearchPanel, highlightSelectionMatches, search } from "@codemirror/search";
+import { highlightSelectionMatches, search } from "@codemirror/search";
 import {
   Compartment,
   EditorSelection,
@@ -48,7 +48,8 @@ import { indentationMarkers } from "@replit/codemirror-indentation-markers";
 import { showMinimap } from "@replit/codemirror-minimap";
 import type { Settings } from "../core/settings";
 import { icon } from "../core/util";
-import { createFindPanel } from "./findPanel";
+import { bookmarks } from "./bookmarks";
+import { closeFind, createFindPanel, searchScope } from "./findPanel";
 
 /** Per-document facts that influence editor configuration. */
 export interface DocConfig {
@@ -116,6 +117,19 @@ const editorTheme = EditorView.theme({
     borderRadius: "2px",
   },
   ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "var(--ed-find-current)" },
+  ".cm-searchScope": { backgroundColor: "color-mix(in srgb, var(--accent) 9%, transparent)" },
+  // A bookmark shows as a coloured tab at the left edge of the line-number gutter.
+  ".cm-lineNumbers .cm-gutterElement.cm-bookmarkGutter": {
+    color: "var(--accent)",
+    fontWeight: "600",
+    backgroundImage: "linear-gradient(var(--accent), var(--accent))",
+    backgroundRepeat: "no-repeat",
+    backgroundPosition: "5px center",
+    backgroundSize: "5px 62%",
+    borderRadius: "0",
+  },
+  // Without line numbers there is no gutter, so the line itself carries the mark.
+  "&:not(:has(.cm-lineNumbers)) .cm-bookmarkLine": { boxShadow: "inset 3px 0 0 var(--accent)" },
   "&.cm-focused .cm-matchingBracket, .cm-matchingBracket": {
     backgroundColor: "var(--ed-bracket)",
     outline: "1px solid var(--ed-bracket-border)",
@@ -244,12 +258,14 @@ export function initEditor(hooks: EditorHooks): void {
     highlightSelectionMatches({ minSelectionLength: 2 }),
     syntaxHighlighting(highlightStyle),
     search({ top: true, createPanel: createFindPanel }),
+    searchScope,
+    bookmarks,
     editorTheme,
     keymap.of([
       { key: "Tab", run: (view) => acceptCompletion(view) || smartTab(view), shift: indentLess },
       // Escape closes the find bar from the text area too; otherwise it falls
       // through to the default (collapse multiple cursors).
-      { key: "Escape", run: closeSearchPanel },
+      { key: "Escape", run: closeFind },
       ...closeBracketsKeymap,
       ...defaultKeymap,
       ...historyKeymap,
