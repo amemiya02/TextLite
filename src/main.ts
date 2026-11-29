@@ -1,0 +1,112 @@
+import "./styles/themes.css";
+import "./styles/app.css";
+
+import { menuDefinitions, registerAppCommands } from "./appCommands";
+import { backend, initBackend } from "./core/backend";
+import { handleGlobalKeydown, runCommand } from "./core/commands";
+import { settings, type Settings } from "./core/settings";
+import { basename, errorMessage } from "./core/util";
+import { workspace } from "./core/workspace";
+import { applyTheme, onSystemThemeChange } from "./themes";
+import { toast } from "./ui/dialogs";
+import { createLayout, type Layout } from "./ui/layout";
+import { menuOpen } from "./ui/menu";
+
+const INDENT_KEYS: (keyof Settings)[] = ["tabSize", "insertSpaces", "detectIndentation"];
+
+function applySettings(changed?: (keyof Settings)[]): void {
+  const s = settings.value;
+  const root = document.documentElement;
+  root.style.setProperty("--ed-font", s.fontFamily);
+  root.style.setProperty("--ed-font-size", `${s.fontSize}px`);
+  root.style.setProperty("--ed-line-height", String(s.lineHeight));
+  root.style.setProperty("--ed-ligatures", s.fontLigatures ? "normal" : "none");
+  root.style.setProperty("--sidebar-width", `${s.sidebarWidth}px`);
+  const app = document.getElementById("app")!;
+  app.classList.toggle("hide-sidebar", !s.showSidebar);
+  app.classList.toggle("hide-statusbar", !s.showStatusBar);
+  app.classList.toggle("hide-menubar", !s.showMenuBar);
+  applyTheme(s.theme);
+  workspace.reconfigureAll(!!changed?.some((key) => INDENT_KEYS.includes(key)));
+  workspace.syncSettingsDoc();
+}
+
+function updateTitle(): void {
+  const doc = workspace.active;
+  const parts: string[] = [];
+  if (doc) parts.push(`${doc.dirty ? "● " : ""}${doc.name}`);
+  if (workspace.folder) parts.push(basename(workspace.folder));
+  parts.push("TextLite");
+  backend.setTitle(parts.join(" — "));
+}
+
+async function start(): Promise<void> {
+  await initBackend();
+  await settings.load();
+  applyTheme(settings.get("theme"));
+
+  // Commands are registered first so the UI can look them up while it builds;
+  // they only reach for the layout when run.
+  let layout: Layout;
+  registerAppCommands({
+    showSidebar: (view) => layout.showSidebar(view),
+    focusSearch: (query) => layout.focusSearch(query),
+  });
+  layout = createLayout(document.getElementById("app")!, menuDefinitions);
+  applySettings();
+  settings.onChange(applySettings);
+  onSystemThemeChange(() => {
+    if (settings.get("theme") === "auto") applySettings();
+  });
+
+  // Capture phase, so application shortcuts win over the editor's own bindings.
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (!menuOpen()) handleGlobalKeydown(e);
+    },
+    true,
+  );
+  // The native context menu only makes sense in plain text fields.
+  window.addEventListener("contextmenu", (e) => {
+    if (!(e.target as HTMLElement).closest?.("input, textarea")) e.preventDefault();
+  });
+
+  workspace.events.on("active", updateTitle);
+  workspace.events.on("doc", updateTitle);
+  workspace.events.on("folder", updateTitle);
+
+  await workspace.restoreSession();
+  updateTitle();
+
+  // Handle for the developer console and the automated smoke test.
+  Object.assign(window, { textlite: { workspace, settings, backend, runCommand, ready: true } });
+
+  // Files from the command line, "Open with", a second launch, or drag and drop.
+  // The listener goes in first: taking the pending paths tells the backend to
+  // start emitting, and nothing must be emitted to nobody.
+  await backend.onOpenPaths((paths) => void workspace.openPaths(paths));
+  const pending = await backend.takePendingPaths();
+  if (pending.length) await workspace.openPaths(pending);
+  backend.onFileDrop((paths) => void workspace.openPaths(paths));
+  backend.onCloseRequested(() => workspace.prepareClose());
+
+  // Notice changes made by other programs.
+  let lastTreeRefresh = 0;
+  window.addEventListener("focus", () => {
+    void workspace.checkDisk();
+    if (Date.now() - lastTreeRefresh > 1500) {
+      lastTreeRefresh = Date.now();
+      void layout.explorer.refresh();
+    }
+  });
+  window.addEventListener("blur", () => workspace.autoSaveOnBlur());
+  setInterval(() => {
+    if (document.hasFocus()) void workspace.checkDisk();
+  }, 3000);
+}
+
+start().catch((e) => {
+  console.error(e);
+  toast(`TextLite failed to start: ${errorMessage(e)}`, { type: "error", timeout: 0 });
+});

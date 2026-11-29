@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to TextLite are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - 2026-11-29
+
+First public release.
+
+### Added
+
+- Editor built on CodeMirror 6: syntax highlighting for 140+ languages (loaded on demand),
+  multiple cursors, column selection, code folding, bracket matching, indent guides, minimap,
+  word completion.
+- Find and replace with regex, whole-word and case options.
+- Find in Files and Replace in Files: multi-threaded, `.gitignore`-aware, streamed results,
+  include / exclude globs.
+- Encoding detection and conversion (UTF-8, UTF-16, GBK, Shift JIS, Windows-125x and more);
+  line endings preserved and switchable.
+- Atomic saves, and detection of files changed on disk by other programs.
+- Hot exit and lazy session restore.
+- Tabs, folder explorer, Go to File, command palette, five colour themes.
+- Reduced mode for large files.
+- Single-instance behaviour and file associations for common text formats.
+- Windows x64 installers (NSIS setup program and MSI).
+
+[0.1.0]: https://github.com/amemiya02/TextLite/releases/tag/v0.1.0

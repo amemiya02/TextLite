@@ -1,0 +1,188 @@
+<div align="center">
+
+<img src="app-icon.svg" width="112" height="112" alt="TextLite 图标">
+
+# TextLite
+
+**轻量、快速的桌面文本与代码编辑器。**
+
+安装包只有 3 MB，不到一秒即可打开窗口，日常编辑需要的功能一应俱全。
+
+[![Release](https://img.shields.io/github/v/release/amemiya02/TextLite?style=flat-square&color=5B5FEA&label=release)](https://github.com/amemiya02/TextLite/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/amemiya02/TextLite/total?style=flat-square&color=5B5FEA)](https://github.com/amemiya02/TextLite/releases)
+[![Stars](https://img.shields.io/github/stars/amemiya02/TextLite?style=flat-square&color=FFB02E)](https://github.com/amemiya02/TextLite/stargazers)
+[![Installers](https://img.shields.io/badge/installers-Windows%20x64-0078D4?style=flat-square)](#安装)
+[![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app)
+[![Rust](https://img.shields.io/badge/Rust-backend-B7410E?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![TypeScript](https://img.shields.io/badge/TypeScript-UI-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+[![CodeMirror](https://img.shields.io/badge/CodeMirror-6-D30707?style=flat-square)](https://codemirror.net)
+
+[English](README.md) · **简体中文**
+
+[安装](#安装) · [功能](#功能) · [快捷键](#快捷键) · [从源码构建](#从源码构建) · [路线图](#路线图)
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
+  <img src="docs/screenshot-dark.png" width="880" alt="TextLite 正在编辑 Rust 文件，左侧为文件夹浏览器，右侧为缩略图">
+</picture>
+
+</div>
+
+## 为什么选择 TextLite
+
+TextLite 是原生桌面应用：后端用 Rust 编写（[Tauri 2](https://tauri.app)），界面使用操作系统自带的
+WebView，编辑器核心是 [CodeMirror 6](https://codemirror.net)。应用不捆绑浏览器内核，所以体积很小；
+文件读写、编码转换、全项目搜索等耗时操作都在 Rust 中完成，不会阻塞界面。
+
+| | |
+| --- | --- |
+| 安装包 | 3.3 MB（setup `.exe`）· 4.6 MB（`.msi`） |
+| 安装后的可执行文件 | 约 13 MB |
+| 冷启动到窗口可用 | 约 0.65 秒 |
+| 打开 60 MB、80 万行的日志文件 | 约 0.6 秒 |
+
+<sub>以上数据为 v0.1.0 在一台 Windows 11 笔记本上的实测结果，不同机器会有差异。</sub>
+
+## 安装
+
+请到 [**Releases 页面**](https://github.com/amemiya02/TextLite/releases/latest) 下载最新安装包。
+
+| 平台 | 安装包 | 状态 |
+| --- | --- | --- |
+| Windows 10 / 11（x64） | `TextLite_x.y.z_x64-setup.exe` 或 `TextLite_x.y.z_x64_en-US.msi` | 已构建并测试 |
+| macOS | [从源码构建](#从源码构建) | 尚未测试 |
+| Linux | [从源码构建](#从源码构建) | 尚未测试 |
+
+Windows 用户请注意：
+
+- 安装包暂未进行代码签名，首次运行时 SmartScreen 会弹出警告，选择 **更多信息 → 仍要运行** 即可。
+- TextLite 依赖 WebView2 运行时。Windows 11 已自带；在 Windows 10 上如果缺少，安装程序会自动下载。
+
+## 功能
+
+### 编辑
+
+- 支持 140 多种语言的语法高亮。语法文件按需加载，只为实际打开的语言付出开销。
+- 多光标：`Ctrl+D`、`Ctrl+Shift+L`、`Ctrl+Alt+↑/↓`，按住 `Alt` 拖动可进行列选择。
+- 查找与替换：支持正则表达式、全词匹配、区分大小写，并实时显示匹配数量。
+- 代码折叠、括号匹配、自动补全括号、缩进参考线、缩略图。
+- 单词补全、注释切换，以及行操作：移动、复制、合并、排序、去重、大小写转换。
+- 按文件自动检测缩进，可在制表符与空格之间转换。
+
+### 文件
+
+- 自动检测编码：UTF-8、UTF-16、GBK、Shift JIS、Windows-125x 等。可在状态栏中用其他编码重新打开或保存文件。
+- 保留原有换行符（LF / CRLF），也可在状态栏中切换。
+- 原子化保存。如果目标编码无法表示某些字符，保存会被拒绝，而不是写出损坏的文件。
+- 文件被其他程序修改后会自动重新加载；如果有未保存的修改，会先询问。
+- 大文件以精简模式打开（不做高亮、不显示缩略图），保持流畅。
+
+### 工作流
+
+- **热退出**：随时关闭程序，未保存的内容会在下次启动时恢复。
+- **会话恢复**：标签页按需加载，标签再多也不会拖慢启动。
+- **转到文件**（`Ctrl+P`）：模糊匹配，支持 `文件:行号` 跳转。
+- **在文件中查找 / 替换**：多线程、遵循 `.gitignore`、结果流式返回，支持包含与排除的 glob 模式。
+- **命令面板**（`Ctrl+Shift+P`）：所有操作都可以从这里执行。
+- 文件夹浏览器：新建、重命名、删除（移入回收站）。
+- 标签页可拖动排序，可重新打开已关闭的标签页。
+- 五套配色主题（TextLite Dark、TextLite Light、Monokai、Nord、Solarized Light），另有跟随系统明暗的自动模式。
+- 单实例：从资源管理器打开文件时复用已有窗口。
+- 设置是一个 JSON 文件，直接在编辑器中修改（`Ctrl+,`）。
+
+<div align="center">
+<img src="docs/screenshot-palette.png" width="720" alt="在编辑器上方打开的命令面板">
+</div>
+
+## 快捷键
+
+下表为 Windows 和 Linux 上的快捷键。在 macOS 上一般用 `Cmd` 代替 `Ctrl`（替换为 `Cmd+Alt+F`）；macOS 上的快捷键尚未经过测试。
+
+| 操作 | 快捷键 |
+| --- | --- |
+| 命令面板 | `Ctrl+Shift+P` 或 `F1` |
+| 转到文件 / 转到行 | `Ctrl+P` / `Ctrl+G` |
+| 新建 / 打开文件 / 打开文件夹 | `Ctrl+N` / `Ctrl+O` / `Ctrl+Shift+O` |
+| 保存 / 另存为 | `Ctrl+S` / `Ctrl+Shift+S` |
+| 关闭标签页 / 重新打开已关闭的标签页 | `Ctrl+W` / `Ctrl+Shift+T` |
+| 下一个 / 上一个标签页 | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| 跳到第 1–9 个标签页 | `Alt+1` … `Alt+9` |
+| 查找 / 替换 | `Ctrl+F` / `Ctrl+H` |
+| 在文件中查找 | `Ctrl+Shift+F` |
+| 选中下一个相同内容 / 选中全部相同内容 | `Ctrl+D` / `Ctrl+Shift+L` |
+| 在上方 / 下方添加光标 | `Ctrl+Alt+↑` / `Ctrl+Alt+↓` |
+| 切换注释 | `Ctrl+/` |
+| 移动行 / 复制行 | `Alt+↑/↓` / `Ctrl+Shift+D` |
+| 删除行 / 合并行 | `Ctrl+Shift+K` / `Ctrl+J` |
+| 切换侧边栏 / 自动换行 | `Ctrl+B` / `Alt+Z` |
+| 缩放 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| 设置 | `Ctrl+,` |
+
+## 从源码构建
+
+环境要求：[Rust](https://rustup.rs)、[Node.js](https://nodejs.org) 20.19 及以上，以及对应平台的
+[Tauri 依赖](https://tauri.app/start/prerequisites/)（Windows 需要 WebView2，Linux 需要
+WebKitGTK，macOS 无需额外安装）。
+
+```sh
+git clone https://github.com/amemiya02/TextLite.git
+cd TextLite
+npm install
+npm run app:dev      # 以热重载方式运行桌面应用
+npm run app:build    # 优化构建，安装包输出到 src-tauri/target/release/bundle
+```
+
+`npx tauri build --no-bundle` 只生成可执行文件（`src-tauri/target/release/textlite`）。
+
+### 测试
+
+```sh
+cd src-tauri && cargo test          # 编码与搜索的单元测试
+node scripts/smoke-native.mjs       # Windows：对已构建应用的端到端测试
+```
+
+冒烟测试会启动真实的可执行文件，依次验证文件读写、编码、搜索、替换、热退出和会话恢复。
+它会清空 TextLite 已保存的会话，请只在开发机上运行。
+
+`npm run dev` 会在浏览器中单独运行界面，并使用内存中的模拟文件系统，适合调试界面。
+
+## 项目结构
+
+```
+src/                 界面（TypeScript，未使用框架）
+  core/              后端桥接、工作区（文档、会话）、设置、命令
+  editor/            CodeMirror 配置、查找栏、语言识别、文本命令
+  ui/                标签页、文件浏览器、搜索视图、命令面板、菜单、对话框、状态栏
+  styles/            应用外观与配色主题（CSS 变量）
+src-tauri/src/       Rust 后端
+  main.rs            文件读写、原子化写入、状态存储、单实例、启动参数
+  text.rs            编码检测、解码与编码
+  search.rs          文件索引、在文件中查找、在文件中替换
+```
+
+## 路线图
+
+v0.1.0 尚未包含：
+
+- 分屏编辑
+- 插件系统
+- 宏录制
+- 语言服务器功能（转到定义、诊断信息）
+- 经过测试并打包的 macOS 与 Linux 版本；带签名的 Windows 安装包
+
+已知取舍：TextLite 运行在系统 WebView 之上，内存占用（Windows 上为几百 MB）高于 Notepad++ 和
+Sublime Text。
+
+## 参与贡献
+
+欢迎提交问题报告和 Pull Request。较大的改动请先开一个
+[issue](https://github.com/amemiya02/TextLite/issues) 讨论；提交前请运行 `npx tsc --noEmit` 和
+`cargo test`。
+
+## 致谢
+
+TextLite 的实现离不开 [Tauri](https://tauri.app)、[CodeMirror](https://codemirror.net)，负责编码处理的
+[encoding_rs](https://github.com/hsivonen/encoding_rs) 与
+[chardetng](https://github.com/hsivonen/chardetng)，以及负责搜索的
+[ignore](https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore) 和
+[regex](https://github.com/rust-lang/regex)。

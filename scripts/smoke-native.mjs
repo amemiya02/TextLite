@@ -1,0 +1,446 @@
+// End-to-end smoke test for the built desktop app (Windows / WebView2).
+// Launches the real executable, attaches over the WebView2 DevTools protocol,
+// and drives the real UI + Rust backend against a throwaway folder.
+//
+//   node scripts/smoke-native.mjs [path-to-textlite.exe]
+//
+// WARNING: this clears TextLite's saved session and settings before and after
+// the run, so that it starts from a known state. Don't run it on a machine
+// where you care about the current TextLite session.
+// Set SMOKE_SHOTS=<dir> to keep the screenshots it takes.
+
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const exe = process.argv[2] ?? path.join(root, "src-tauri", "target", "release", "textlite.exe");
+const PORT = 9333;
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "textlite-smoke-"));
+const shots = process.env.SMOKE_SHOTS ?? tmp;
+const stateDir = path.join(process.env.APPDATA ?? "", "dev.textlite.editor", "state");
+
+const results = [];
+const check = (name, ok, detail = "") => {
+  results.push({ name, ok: !!ok, detail });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? "  -- " + detail : ""}`);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const js = (v) => JSON.stringify(v);
+
+// ---- fixtures ---------------------------------------------------------------
+const p = (...parts) => path.join(tmp, ...parts);
+const GBK_TEXT = "中文编码测试，这是一个足够长的句子用来检测编码。needle\n第二行\n";
+const pyGbk = (mode, ...args) =>
+  execFileSync("python", [
+    "-c",
+    mode === "encode"
+      ? "import sys; sys.stdout.buffer.write(sys.argv[1].encode('gbk'))"
+      : "import sys; sys.stdout.buffer.write(open(sys.argv[1],'rb').read().decode('gbk').encode('utf-8'))",
+    ...args,
+  ]);
+
+fs.mkdirSync(p("sub"));
+fs.mkdirSync(p("ignored"));
+fs.writeFileSync(p(".gitignore"), "ignored/\n");
+fs.writeFileSync(p("a.txt"), "alpha needle\nbeta\ngamma needle needle\n");
+fs.writeFileSync(p("crlf.txt"), "one\r\ntwo\r\nthree\r\n");
+fs.writeFileSync(p("sub", "code.rs"), "fn main() {\n    let needle = 1; // héllo 😀 needle\n}\n");
+fs.writeFileSync(p("ignored", "x.txt"), "needle in an ignored folder\n");
+fs.writeFileSync(p("gbk.txt"), pyGbk("encode", GBK_TEXT));
+fs.writeFileSync(p("utf16.txt"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("wide text needle\n", "utf16le")]));
+fs.writeFileSync(p("bin.dat"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 1, 2, 3, 0xff, 0xfe, 0x00]));
+{
+  // ~60 MB, 800k lines
+  const line = "2026-11-29T08:00:00Z INFO request handled in 12ms by worker-7 /api/v1/items\n";
+  const chunk = line.repeat(10000);
+  const fd = fs.openSync(p("big.log"), "w");
+  for (let i = 0; i < 80; i++) fs.writeSync(fd, chunk);
+  fs.closeSync(fd);
+}
+
+// ---- app control ------------------------------------------------------------
+function launch(args = []) {
+  return spawn(exe, args, {
+    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` },
+    stdio: "ignore",
+  });
+}
+
+async function attach(timeoutMs = 20000) {
+  const started = Date.now();
+  let target;
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
+      target = list.find((t) => t.type === "page" && /tauri\.localhost|tauri:/.test(t.url));
+      if (target) break;
+    } catch {
+      // not listening yet
+    }
+    await sleep(50);
+  }
+  if (!target) throw new Error("could not find the app page over CDP");
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((res, rej) => {
+    ws.onopen = res;
+    ws.onerror = rej;
+  });
+  let id = 0;
+  const pending = new Map();
+  ws.onmessage = (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg.id && pending.has(msg.id)) {
+      pending.get(msg.id)(msg);
+      pending.delete(msg.id);
+    }
+  };
+  const send = (method, params = {}) =>
+    new Promise((res) => {
+      const n = ++id;
+      pending.set(n, res);
+      ws.send(JSON.stringify({ id: n, method, params }));
+    });
+  /** Evaluates an async function body in the page and returns its JSON value. */
+  const run = async (body) => {
+    const r = await send("Runtime.evaluate", {
+      expression: `(async () => { ${body} })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const failure = r.result?.exceptionDetails;
+    if (failure) throw new Error(failure.exception?.description ?? JSON.stringify(failure));
+    return r.result?.result?.value;
+  };
+  const screenshot = async (name) => {
+    const r = await send("Page.captureScreenshot", { format: "png" });
+    if (r.result?.data) fs.writeFileSync(path.join(shots, name), Buffer.from(r.result.data, "base64"));
+  };
+  const waitReady = async () => {
+    for (let i = 0; i < 400; i++) {
+      if (await run("return !!(window.textlite && window.textlite.ready)").catch(() => false)) return;
+      await sleep(25);
+    }
+    throw new Error("app did not become ready");
+  };
+  return { run, screenshot, waitReady, close: () => ws.close() };
+}
+
+const waitExit = (child, ms = 8000) =>
+  new Promise((res) => {
+    if (child.exitCode != null) return res(true);
+    const t = setTimeout(() => res(false), ms);
+    child.once("exit", () => {
+      clearTimeout(t);
+      res(true);
+    });
+  });
+
+const SEARCH = (query, extra = "") =>
+  `{ query: ${js(query)}, regex: false, caseSensitive: true, wholeWord: false, include: [], exclude: [] ${extra} }`;
+
+// ---- run --------------------------------------------------------------------
+fs.rmSync(stateDir, { recursive: true, force: true });
+let app;
+try {
+  // 1. Cold start with a file argument.
+  const t0 = Date.now();
+  app = launch([p("a.txt")]);
+  let cdp = await attach();
+  await cdp.waitReady();
+  check("starts and becomes interactive", true, `${Date.now() - t0} ms from process spawn to ready`);
+
+  const info = await cdp.run("return window.textlite.backend.appInfo()");
+  check("backend responds", info?.version === "0.1.0" && info.debug === false, js(info));
+
+  const tabs = await cdp.run(
+    "await new Promise(r => setTimeout(r, 300)); return window.textlite.workspace.docs.map(d => d.name)",
+  );
+  check("opens the file passed on the command line", tabs.includes("a.txt"), js(tabs));
+
+  // 2. Encodings round-trip through the real read/write commands.
+  const gbk = await cdp.run(`
+    const w = window.textlite.workspace;
+    const d = await w.openPath(${js(p("gbk.txt"))});
+    return { enc: d.encoding, text: d.state.doc.toString(), eol: d.eol };`);
+  check("detects GBK and decodes it", gbk.enc === "GBK" && gbk.text === GBK_TEXT, js({ enc: gbk.enc, eol: gbk.eol }));
+
+  await cdp.run(`
+    const w = window.textlite.workspace; const d = w.active;
+    w.view.dispatch({ changes: { from: d.state.doc.length, insert: "新增一行\\n" } });
+    if (!d.dirty) throw new Error("not dirty after edit");
+    if (!(await w.save(d))) throw new Error("save failed");`);
+  check("saves back as GBK without corrupting", pyGbk("decode", p("gbk.txt")).toString("utf8") === GBK_TEXT + "新增一行\n");
+
+  const lossy = await cdp.run(`
+    const w = window.textlite.workspace; const d = w.active;
+    w.view.dispatch({ changes: { from: 0, insert: "😀" } });
+    const ok = await w.save(d);
+    const toast = document.querySelector(".toast.error")?.innerText ?? "";
+    w.view.dispatch({ changes: { from: 0, to: 2 } });
+    return { ok, toast, dirty: d.dirty };`);
+  check(
+    "refuses a save that would lose characters",
+    lossy.ok === false && /cannot be represented/.test(lossy.toast) && lossy.dirty === false,
+    lossy.toast.slice(0, 60),
+  );
+
+  const crlf = await cdp.run(`
+    const w = window.textlite.workspace;
+    const d = await w.openPath(${js(p("crlf.txt"))});
+    const eol = d.eol;
+    w.view.dispatch({ changes: { from: d.state.doc.length, insert: "four\\n" } });
+    await w.save(d);
+    return eol;`);
+  check("keeps CRLF line endings", crlf === "crlf" && fs.readFileSync(p("crlf.txt"), "latin1") === "one\r\ntwo\r\nthree\r\nfour\r\n");
+
+  const u16 = await cdp.run(`
+    const w = window.textlite.workspace;
+    const d = await w.openPath(${js(p("utf16.txt"))});
+    const meta = { enc: d.encoding, bom: d.bom, text: d.state.doc.toString() };
+    w.view.dispatch({ changes: { from: 0, insert: "é" } });
+    await w.save(d);
+    return meta;`);
+  const u16bytes = fs.readFileSync(p("utf16.txt"));
+  check(
+    "round-trips UTF-16 LE with BOM",
+    u16.enc === "UTF-16LE" && u16.bom && u16.text === "wide text needle\n" &&
+      u16bytes[0] === 0xff && u16bytes[1] === 0xfe && u16bytes.subarray(2).toString("utf16le") === "éwide text needle\n",
+    js({ enc: u16.enc, bom: u16.bom }),
+  );
+
+  const bin = await cdp.run(`const f = await window.textlite.backend.readFile(${js(p("bin.dat"))}); return f.binary;`);
+  check("flags binary files", bin === true);
+
+  // 3. Folder, file index (.gitignore aware), find in files, replace in files.
+  const index = await cdp.run(`
+    const w = window.textlite.workspace;
+    await w.setFolder(${js(tmp)});
+    await w.refreshFileIndex();
+    await new Promise(r => setTimeout(r, 400));
+    return { files: [...w.fileIndex().files].sort(), rows: [...document.querySelectorAll(".tree-row")].map(r => r.textContent) };`);
+  check(
+    "indexes the folder and respects .gitignore",
+    index.files.includes("sub/code.rs") && index.files.includes("a.txt") && !index.files.some((f) => f.startsWith("ignored/")),
+    js(index.files),
+  );
+  check("explorer lists the folder", index.rows.includes("sub") && index.rows.includes("a.txt"), js(index.rows));
+
+  const search = await cdp.run(`
+    const b = window.textlite.backend; const out = { files: {}, done: null };
+    await b.searchInFiles(${js(tmp)}, ${SEARCH("needle").replace("exclude: []", 'exclude: ["*.log"]')}, (e) => {
+      if (e.type === "file") out.files[e.rel] = e.matches.map(m => [m.line, m.col, m.len]);
+      else out.done = e;
+    });
+    for (let i = 0; i < 100 && !out.done; i++) await new Promise(r => setTimeout(r, 20));
+    return out;`);
+  check(
+    "find in files: lines, UTF-16 columns, legacy encodings, ignore rules",
+    js(search.files["a.txt"]) === js([[1, 6, 6], [3, 6, 6], [3, 13, 6]]) &&
+      js(search.files["sub/code.rs"]) === js([[2, 8, 6], [2, 32, 6]]) &&
+      search.files["gbk.txt"]?.length === 1 &&
+      search.files["utf16.txt"]?.length === 1 &&
+      !Object.keys(search.files).some((f) => f.startsWith("ignored")) &&
+      search.done.matches === 7,
+    js(search.files),
+  );
+
+  const regex = await cdp.run(`
+    const b = window.textlite.backend; let n = 0, done = null, err = null;
+    const opts = (query) => ({ query, regex: true, caseSensitive: false, wholeWord: false, include: ["*.txt"], exclude: [] });
+    await b.searchInFiles(${js(tmp)}, opts("^(alpha|beta)\\\\b"), (e) => { if (e.type === "file") n += e.matches.length; else done = e; });
+    for (let i = 0; i < 100 && !done; i++) await new Promise(r => setTimeout(r, 20));
+    try { await b.searchInFiles(${js(tmp)}, opts("("), () => {}); } catch (e) { err = String(e); }
+    return { n, err };`);
+  check("regex search with an include glob; bad patterns are reported", regex.n === 2 && /Invalid search pattern/.test(regex.err ?? ""), js(regex).slice(0, 90));
+
+  const big = await cdp.run(`
+    const b = window.textlite.backend; let done = null; const t = performance.now();
+    await b.searchInFiles(${js(tmp)}, ${SEARCH("worker-7", ", maxResults: 5000")}, (e) => { if (e.type === "done") done = e; });
+    for (let i = 0; i < 500 && !done; i++) await new Promise(r => setTimeout(r, 20));
+    return { ...done, wall: Math.round(performance.now() - t) };`);
+  check("searching a 60 MB file stops at the result cap", big.truncated === true && big.matches >= 2000, js(big));
+
+  const replace = await cdp.run(`
+    return window.textlite.backend.replaceInFiles(${js(tmp)}, ${SEARCH("needle").replace("exclude: []", 'exclude: ["*.log"]')}, "pin");`);
+  check(
+    "replace in files keeps each file's encoding and skips ignored files",
+    replace.replacements === 7 && replace.errors.length === 0 &&
+      fs.readFileSync(p("a.txt"), "utf8") === "alpha pin\nbeta\ngamma pin pin\n" &&
+      pyGbk("decode", p("gbk.txt")).toString("utf8").includes("编码。pin") &&
+      fs.readFileSync(p("utf16.txt")).subarray(2).toString("utf16le") === "éwide text pin\n" &&
+      fs.readFileSync(p("ignored", "x.txt"), "utf8").includes("needle"),
+    js(replace),
+  );
+
+  // 4. External changes are picked up.
+  const reloaded = await cdp.run(`
+    const w = window.textlite.workspace;
+    await w.checkDisk();
+    const a = w.docs.find(d => d.name === "a.txt");
+    return { text: a.state ? a.state.doc.toString() : null, dirty: a.dirty };`);
+  check("reloads files changed on disk by another program", reloaded.text === "alpha pin\nbeta\ngamma pin pin\n" && reloaded.dirty === false, js(reloaded));
+
+  // A file that changed on disk under unsaved edits must not be overwritten silently.
+  await cdp.run(`
+    const w = window.textlite.workspace;
+    await w.activate(w.docs.find(d => d.name === "a.txt"));
+    w.view.dispatch({ changes: { from: 0, insert: "mine " } });`);
+  await sleep(50);
+  fs.writeFileSync(p("a.txt"), "changed elsewhere\n");
+  const conflict = await cdp.run(`
+    const w = window.textlite.workspace; const d = w.active;
+    await w.checkDisk();
+    const toast = [...document.querySelectorAll(".toast")].some(t => /changed on disk/.test(t.innerText));
+    const saving = w.save(d);
+    await new Promise(r => setTimeout(r, 400));
+    const dialog = document.querySelector("dialog.modal")?.innerText ?? "";
+    [...document.querySelectorAll("dialog.modal button")].find(b => b.textContent === "Cancel")?.click();
+    const saved = await saving;
+    const kept = d.state.doc.toString().startsWith("mine ");
+    await w.reload(d);
+    return { toast, dialog: dialog.slice(0, 40), saved, kept, after: d.state.doc.toString(), dirty: d.dirty };`);
+  check(
+    "asks before overwriting a file that changed on disk",
+    conflict.toast && /changed on disk/i.test(conflict.dialog) && conflict.saved === false && conflict.kept &&
+      conflict.after === "changed elsewhere\n" && conflict.dirty === false && fs.readFileSync(p("a.txt"), "utf8") === "changed elsewhere\n",
+    js(conflict),
+  );
+
+  // 5. Large file.
+  const large = await cdp.run(`
+    const w = window.textlite.workspace; const t = performance.now();
+    const d = await w.openPath(${js(p("big.log"))});
+    const open = Math.round(performance.now() - t);
+    const t2 = performance.now();
+    w.reveal(d, { line: 700000 });
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const jump = Math.round(performance.now() - t2);
+    const t3 = performance.now();
+    w.view.dispatch({ changes: { from: w.view.state.selection.main.head, insert: "typed " } });
+    await new Promise(r => requestAnimationFrame(r));
+    const type = Math.round(performance.now() - t3);
+    const head = w.view.state.selection.main.head;
+    const typedAt = w.view.state.sliceDoc(head, head + 6) === "typed " ? head : head - 6;
+    w.view.dispatch({ changes: { from: typedAt, to: typedAt + 6 } });
+    return { openMs: open, jumpMs: jump, typeMs: type, lines: d.state.doc.lines, large: d.large, lang: d.language, dirty: d.dirty };`);
+  check("opens a 60 MB / 800k-line file; undoing an edit leaves it clean", large.lines === 800001 && large.large === true && large.dirty === false, js(large));
+  await cdp.screenshot("native-large.png");
+
+  // 6. Key/value store validation.
+  const store = await cdp.run(`
+    const b = window.textlite.backend; let rejected = false;
+    await b.saveState("smoke-test", "héllo");
+    const v = await b.loadState("smoke-test");
+    await b.deleteState("smoke-test");
+    try { await b.saveState("../evil", "x"); } catch { rejected = true; }
+    return { v, gone: (await b.loadState("smoke-test")) === null, rejected };`);
+  check("state store round-trips and rejects path traversal", store.v === "héllo" && store.gone && store.rejected, js(store));
+
+  // 7. UI snapshot of a code file, then single instance and hot exit.
+  await cdp.run(`
+    const w = window.textlite.workspace;
+    await w.close(w.docs.find(d => d.name === "big.log"), { force: true });
+    await w.openPath(${js(p("sub", "code.rs"))});
+    await new Promise(r => setTimeout(r, 600));`);
+  await cdp.screenshot("native-code.png");
+  await cdp.run(`window.textlite.workspace.newFile("unsaved scratch buffer"); await new Promise(r => setTimeout(r, 300));`);
+
+  const second = launch([p("crlf.txt")]);
+  const secondExited = await waitExit(second, 8000);
+  const active = await cdp.run("await new Promise(r => setTimeout(r, 500)); return window.textlite.workspace.active?.name");
+  check("single instance: a second launch forwards its file and exits", secondExited && active === "crlf.txt", js({ secondExited, active }));
+
+  const before = await cdp.run("return window.textlite.workspace.docs.map(d => d.name + (d.dirty ? '*' : ''))");
+  await cdp.run("window.textlite.backend.closeWindow(); return true").catch(() => {});
+  cdp.close();
+  check("closes without prompting (hot exit)", await waitExit(app, 8000), js(before));
+
+  // 8. Relaunch: session and unsaved buffer come back.
+  const t1 = Date.now();
+  app = launch();
+  cdp = await attach();
+  await cdp.waitReady();
+  const warmMs = Date.now() - t1;
+  const after = await cdp.run(`
+    const w = window.textlite.workspace;
+    const loaded = w.docs.filter(d => d.state).length;
+    const u = w.docs.find(d => !d.path);
+    if (u) await w.activate(u);
+    return { tabs: w.docs.map(d => d.name + (d.dirty ? '*' : '')), folder: w.folder, untitled: u?.state?.doc.toString() ?? null, loaded };`);
+  check(
+    "restores tabs, folder and the unsaved buffer after restart",
+    js(after.tabs) === js(before) && after.untitled === "unsaved scratch buffer" && path.resolve(after.folder ?? "") === path.resolve(tmp),
+    js(after.tabs),
+  );
+  check("session tabs load lazily", after.loaded <= 1, `${after.loaded} of ${after.tabs.length} tabs read from disk at startup`);
+  await cdp.screenshot("native-restored.png");
+
+  // Footprint: the app process plus the WebView2 processes it owns.
+  try {
+    const script = `
+      $all = Get-CimInstance Win32_Process
+      $ids = New-Object System.Collections.Generic.HashSet[int]
+      [void]$ids.Add(${app.pid})
+      do { $n = $ids.Count; foreach ($x in $all) { if ($ids.Contains([int]$x.ParentProcessId)) { [void]$ids.Add([int]$x.ProcessId) } } } while ($ids.Count -ne $n)
+      $sum = 0; foreach ($i in $ids) { $sum += (Get-Process -Id $i -ErrorAction SilentlyContinue).WorkingSet64 }
+      "{0} processes, {1:N0} MB working set" -f $ids.Count, ($sum / 1MB)`;
+    console.log("INFO  memory: " + execFileSync("powershell", ["-NoProfile", "-Command", script]).toString().trim());
+  } catch (e) {
+    console.log("INFO  memory: unavailable (" + String(e.message).split("\n")[0] + ")");
+  }
+  console.log(`INFO  executable: ${(fs.statSync(exe).size / 1024 / 1024).toFixed(1)} MB; restart to ready: ${warmMs} ms`);
+
+  // 9. Crash safety: kill the process shortly after typing; the edits must come back.
+  await cdp.run(`
+    const w = window.textlite.workspace;
+    for (const d of w.docs.filter(d => !d.path)) await w.close(d, { force: true });
+    await w.activate(w.docs.find(d => d.name === "code.rs"));
+    w.view.dispatch({ changes: { from: 0, insert: "// typed before the crash\\n" } });
+    w.newFile("never saved anywhere");
+    await new Promise(r => setTimeout(r, 1800));`);
+  cdp.close();
+  app.kill();
+  await waitExit(app, 5000);
+  await sleep(800);
+  app = launch();
+  cdp = await attach();
+  await cdp.waitReady();
+  const crashed = await cdp.run(`
+    const w = window.textlite.workspace;
+    const code = w.docs.find(d => d.name === "code.rs"); const u = w.docs.find(d => !d.path);
+    if (code) await w.activate(code);
+    const codeText = code?.state?.doc.toString() ?? "";
+    if (u) await w.activate(u);
+    return { code: codeText.startsWith("// typed before the crash"), codeDirty: !!code?.dirty, untitled: u?.state?.doc.toString() ?? null };`);
+  check(
+    "recovers unsaved edits after the process is killed",
+    crashed.code && crashed.codeDirty && crashed.untitled === "never saved anywhere" &&
+      !fs.readFileSync(p("sub", "code.rs"), "utf8").includes("typed before"),
+    js(crashed),
+  );
+
+  // Leave nothing behind: close every tab, then quit.
+  await cdp
+    .run("const w = window.textlite.workspace; for (const d of [...w.docs]) await w.close(d, { force: true }); await w.setFolder(null); window.textlite.backend.closeWindow(); return true")
+    .catch(() => {});
+  cdp.close();
+  await waitExit(app, 8000);
+} catch (e) {
+  check("smoke test ran to completion", false, e.stack ?? String(e));
+} finally {
+  try {
+    app?.kill();
+  } catch {
+    // already gone
+  }
+  await sleep(500);
+  fs.rmSync(stateDir, { recursive: true, force: true });
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+}
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
+process.exit(failed.length ? 1 : 0);
