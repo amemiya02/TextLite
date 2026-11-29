@@ -34,28 +34,79 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
   function switchButton(view: SidebarView, iconName: string, title: string): HTMLButtonElement {
     return h(
       "button",
-      { class: "sidebar-switch-button", type: "button", title, "aria-label": title, onClick: () => showView(view) },
+      { class: "sidebar-switch-button", type: "button", title, "aria-label": title, onClick: () => pickView(view) },
       icon(iconName),
     );
   }
 
+  /** A click on a view's button opens it; a click on the open one collapses the sidebar. */
+  function pickView(view: SidebarView): void {
+    if (!settings.get("showSidebar")) {
+      showView(view);
+      settings.set({ showSidebar: true });
+    } else if (view === currentView) {
+      settings.set({ showSidebar: false });
+    } else {
+      showView(view);
+    }
+  }
+
   function showView(view: SidebarView): void {
     currentView = view;
-    for (const key of Object.keys(views) as SidebarView[]) {
-      views[key].hidden = key !== view;
-      switches[key].setAttribute("aria-pressed", String(key === view));
-    }
+    for (const key of Object.keys(views) as SidebarView[]) views[key].hidden = key !== view;
+    syncPressed();
     workspace.uiState.sidebarView = view;
     workspace.touchSession();
   }
 
-  const sidebar = h(
-    "aside",
-    { class: "sidebar" },
-    h("div", { class: "sidebar-switch", role: "toolbar", "aria-label": "Sidebar views" }, switches.explorer, switches.search),
-    explorer.el,
-    search.el,
+  /** A view's button reads as pressed only while that view is actually on screen. */
+  function syncPressed(): void {
+    const open = settings.get("showSidebar");
+    for (const key of Object.keys(views) as SidebarView[]) {
+      switches[key].setAttribute("aria-pressed", String(open && key === currentView));
+    }
+  }
+
+  const toggleTitle = `Toggle Sidebar (${keyLabel("Mod+B")})`;
+  const toggle = h(
+    "button",
+    {
+      class: "sidebar-switch-button sidebar-toggle",
+      type: "button",
+      title: toggleTitle,
+      "aria-label": toggleTitle,
+      onClick: () => settings.toggle("showSidebar"),
+    },
+    icon("sidebar"),
   );
+  const switchBar = h(
+    "div",
+    { class: "sidebar-switch", role: "toolbar", "aria-label": "Sidebar views" },
+    switches.explorer,
+    switches.search,
+    toggle,
+  );
+  const syncCollapsed = () => {
+    const open = settings.get("showSidebar");
+    toggle.setAttribute("aria-expanded", String(open));
+    switchBar.setAttribute("aria-orientation", open ? "horizontal" : "vertical");
+    syncPressed();
+    // Keyboard focus must not be left inside a view that is about to disappear.
+    const focused = document.activeElement;
+    if (!open && focused && (explorer.el.contains(focused) || search.el.contains(focused))) {
+      if (workspace.active) workspace.view.focus();
+      else toggle.focus();
+    }
+    // Collapsed, the views are out of the tab order as well as out of sight.
+    explorer.el.inert = !open;
+    search.el.inert = !open;
+  };
+  syncCollapsed();
+  settings.onChange((changed) => {
+    if (changed.includes("showSidebar")) syncCollapsed();
+  });
+
+  const sidebar = h("aside", { class: "sidebar" }, switchBar, explorer.el, search.el);
   const resizer = h("div", { class: "sidebar-resizer", role: "separator", "aria-orientation": "vertical" });
   const content = h(
     "main",
@@ -72,6 +123,7 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
     e.preventDefault();
     resizer.setPointerCapture(e.pointerId);
     resizer.classList.add("active");
+    sidebar.classList.add("resizing");
     let width = settings.get("sidebarWidth");
     const move = (ev: PointerEvent) => {
       width = clamp(ev.clientX - sidebar.getBoundingClientRect().left, 150, Math.min(700, window.innerWidth - 200));
@@ -80,6 +132,7 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
     const up = () => {
       resizer.removeEventListener("pointermove", move);
       resizer.classList.remove("active");
+      sidebar.classList.remove("resizing");
       settings.set({ sidebarWidth: Math.round(width) });
     };
     resizer.addEventListener("pointermove", move);
@@ -91,6 +144,13 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
   // The session may select a different sidebar view once it has loaded.
   workspace.events.on("restored", () => {
     if (workspace.uiState.sidebarView === "search") showView("search");
+  });
+
+  // A folder opened while the sidebar is collapsed would otherwise load out of sight.
+  workspace.events.on("folderOpened", () => {
+    if (settings.get("showSidebar")) return;
+    showView("explorer");
+    settings.set({ showSidebar: true });
   });
 
   return {

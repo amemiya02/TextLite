@@ -11,7 +11,7 @@
 [![Release](https://img.shields.io/github/v/release/amemiya02/TextLite?style=flat-square&color=5B5FEA&label=release)](https://github.com/amemiya02/TextLite/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/amemiya02/TextLite/total?style=flat-square&color=5B5FEA)](https://github.com/amemiya02/TextLite/releases)
 [![Stars](https://img.shields.io/github/stars/amemiya02/TextLite?style=flat-square&color=FFB02E)](https://github.com/amemiya02/TextLite/stargazers)
-[![Installers](https://img.shields.io/badge/installers-Windows%20x64-0078D4?style=flat-square)](#安装)
+[![Installers](https://img.shields.io/badge/installers-Windows%20%7C%20macOS-0078D4?style=flat-square)](#安装)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app)
 [![Rust](https://img.shields.io/badge/Rust-backend-B7410E?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-UI-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
@@ -51,13 +51,19 @@ WebView，编辑器核心是 [CodeMirror 6](https://codemirror.net)。应用不�
 | 平台 | 安装包 | 状态 |
 | --- | --- | --- |
 | Windows 10 / 11（x64） | `TextLite_x.y.z_x64-setup.exe` 或 `TextLite_x.y.z_x64_en-US.msi` | 已构建并测试 |
-| macOS | [从源码构建](#从源码构建) | 尚未测试 |
+| macOS（Apple Silicon 与 Intel） | `TextLite_x.y.z_universal.dmg` | 在 GitHub 的 macOS 运行器上构建，仅验证过可以启动 |
 | Linux | [从源码构建](#从源码构建) | 尚未测试 |
 
 Windows 用户请注意：
 
 - 安装包暂未进行代码签名，首次运行时 SmartScreen 会弹出警告，选择 **更多信息 → 仍要运行** 即可。
 - TextLite 依赖 WebView2 运行时。Windows 11 已自带；在 Windows 10 上如果缺少，安装程序会自动下载。
+
+macOS 用户请注意：
+
+- 打开 `.dmg`，把 TextLite 拖到“应用程序”文件夹。
+- 应用尚未经过 Apple 公证，首次启动会被 macOS 拦截。请打开 **系统设置 → 隐私与安全性**，选择 **仍要打开**；或者执行一次 `xattr -dr com.apple.quarantine /Applications/TextLite.app`。
+- 应用内更新目前仅支持 Windows。在 macOS 上请到 Releases 页面下载新版本。
 
 ## 功能
 
@@ -85,7 +91,7 @@ Windows 用户请注意：
 - **转到文件**（`Ctrl+P`）：模糊匹配，支持 `文件:行号` 跳转。
 - **在文件中查找 / 替换**：多线程、遵循 `.gitignore`、结果流式返回，支持包含与排除的 glob 模式。
 - **命令面板**（`Ctrl+Shift+P`）：所有操作都可以从这里执行。
-- 文件夹浏览器：新建、重命名、删除（移入回收站）。
+- 文件夹浏览器：新建、重命名、删除（移入回收站）。侧边栏可一键（或按 `Ctrl+B`）折叠成一条窄图标栏。
 - 标签页可拖动排序，可重新打开已关闭的标签页。
 - 十四套配色主题：TextLite Dark、TextLite Light、Monokai、Nord、Dracula、One Dark、Tokyo Night、Catppuccin Mocha、Catppuccin Latte、Gruvbox Dark、GitHub Dark、GitHub Light、Solarized Light、Rosé Pine Dawn，另有跟随系统明暗的自动模式。
 - 内置更新：启动时检查新版本，经你确认后下载、校验签名并安装。可通过 `"checkForUpdates": false` 关闭自动检查。
@@ -98,46 +104,18 @@ Windows 用户请注意：
 
 ## 与其他编辑器的比较
 
-TextLite 并不打算取代 IDE，它也比下面每一款编辑器都年轻。以下是它目前领先的地方，以及尚不如人的地方。
+TextLite 并不打算取代 IDE，它也比下面每一款编辑器都年轻。
 
 | | TextLite | Sublime Text | Notepad++ | VS Code |
 | --- | --- | --- | --- | --- |
 | 价格 | 免费 | 个人许可证 99 美元 | 免费 | 免费 |
 | 许可证 | MIT | 专有软件 | GPL | 源码为 MIT；官方构建版使用微软许可证 |
-| 平台 | Windows（macOS 与 Linux 需从源码构建） | Windows、macOS、Linux | 仅 Windows | Windows、macOS、Linux |
+| 平台 | Windows、macOS（Linux 需从源码构建） | Windows、macOS、Linux | 仅 Windows | Windows、macOS、Linux |
 | Windows x64 安装包 | 4.5 MB | 约 22 MB | 约 7 MB | 约 289 MB |
 | 命令面板 | 有 | 有 | 无 | 有 |
 | 技术基础 | Rust + 系统 WebView | 原生，闭源 | C++ / Win32 / Scintilla | Electron |
 
 <sub>安装包大小于 2026-11-29 测得：Sublime Text build 4215、Notepad++ 8.9.9.1、VS Code 1.148.0（系统安装版）。</sub>
-
-**与 Sublime Text 相比**
-
-- 以 MIT 许可证免费开源，无需购买许可证，也没有闭源部分。
-- 下载体积约为其五分之一。
-- 打开文件时自动识别 GBK、Big5、Shift JIS、EUC-KR 等传统编码，开箱即用；会丢失字符的保存会被拒绝。
-- 外观完全由 CSS 变量定义，一套主题只有几十行，任何人都能修改。
-
-**与 Notepad++ 相比**
-
-- 同一套代码面向 Windows、macOS 和 Linux，而 Notepad++ 只能在 Windows 上运行。（目前 TextLite 只有 Windows 版本经过打包和测试。）
-- 内置命令面板和模糊匹配的“转到文件”。
-- “在文件中查找”使用全部 CPU 核心，跳过 `.gitignore` 排除的内容，并边搜索边返回结果。
-- 十四套主题即时切换，可跟随系统自动切换明暗，所有设置集中在一个 JSON 文件中。
-
-**与 VS Code 相比**
-
-- 下载体积约为其六十分之一，启动时没有扩展宿主和后台服务需要加载。
-- 没有遥测，无需账号。TextLite 唯一会主动发出的网络请求是检查更新。
-- 默认就会识别传统编码，而不需要先打开某个设置。
-- 它始终只是一个编辑器：需要配置的东西更少，打开文件就能开始输入。
-
-**其他编辑器领先的地方**
-
-- Sublime Text 和 Notepad++ 的内存占用低得多；TextLite 运行在 WebView 之上，需要几百 MB 内存。
-- 三者都有庞大的插件生态，TextLite 目前还没有插件系统。
-- VS Code 内置语言服务器、调试和版本控制；Sublime Text 支持分屏，能处理更大的文件；Notepad++ 支持宏。
-- 三者都经过了多年的打磨。
 
 ## 快捷键
 
@@ -184,6 +162,8 @@ npm run app:build    # 优化构建，安装包输出到 src-tauri/target/releas
 并替换 `src-tauri/tauri.conf.json` 中的 `pubkey` 和 `endpoints`。之后运行 `node scripts/make-latest-json.mjs`
 生成随每个版本一起上传的 `latest.json` 清单。
 
+macOS 磁盘映像由 `.github/workflows/macos.yml` 中的 **macOS build** 工作流构建。
+
 ### 测试
 
 ```sh
@@ -219,7 +199,7 @@ v0.1.0 尚未包含：
 - 插件系统
 - 宏录制
 - 语言服务器功能（转到定义、诊断信息）
-- 经过测试并打包的 macOS 与 Linux 版本；带签名的 Windows 安装包
+- 打包好的 Linux 版本；macOS 上的应用内更新；经过代码签名和公证的安装包
 
 已知取舍：TextLite 运行在系统 WebView 之上，内存占用（Windows 上为几百 MB）高于 Notepad++ 和
 Sublime Text。

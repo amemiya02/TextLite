@@ -159,6 +159,7 @@ const ICONS: Record<string, string> = {
   files:
     '<path d="M9.5 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5L9.5 1.5Z"/><path d="M9.5 1.5V5H13"/>',
   search: '<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/>',
+  sidebar: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6 3v10"/>',
   close: '<path d="m4 4 8 8M12 4l-8 8"/>',
   chevron: '<path d="m6 3.5 4.5 4.5L6 12.5"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',

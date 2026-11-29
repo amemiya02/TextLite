@@ -122,7 +122,6 @@ input::placeholder {
   inset: 0;
 }
 
-.hide-sidebar .sidebar,
 .hide-sidebar .sidebar-resizer,
 .hide-statusbar .statusbar,
 .hide-menubar .menubar {
@@ -351,6 +350,31 @@ input::placeholder {
   min-height: 0;
   background: var(--bg-elev);
   border-right: 1px solid var(--border);
+  overflow: hidden;
+  transition: width 0.14s ease;
+}
+.sidebar.resizing {
+  transition: none;
+}
+
+/* Collapsed: a slim rail that keeps the view buttons within reach. */
+.hide-sidebar .sidebar {
+  width: 44px;
+}
+.hide-sidebar .sidebar > :not(.sidebar-switch) {
+  display: none;
+}
+.hide-sidebar .sidebar-switch {
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 0;
+}
+.sidebar-toggle {
+  margin-left: auto;
+}
+.hide-sidebar .sidebar-toggle {
+  margin-left: 0;
 }
 
 .sidebar-resizer {

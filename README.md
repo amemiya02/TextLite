@@ -11,7 +11,7 @@ A 4.5 MB installer, a window in under a second, and the editing features you rea
 [![Release](https://img.shields.io/github/v/release/amemiya02/TextLite?style=flat-square&color=5B5FEA&label=release)](https://github.com/amemiya02/TextLite/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/amemiya02/TextLite/total?style=flat-square&color=5B5FEA)](https://github.com/amemiya02/TextLite/releases)
 [![Stars](https://img.shields.io/github/stars/amemiya02/TextLite?style=flat-square&color=FFB02E)](https://github.com/amemiya02/TextLite/stargazers)
-[![Installers](https://img.shields.io/badge/installers-Windows%20x64-0078D4?style=flat-square)](#install)
+[![Installers](https://img.shields.io/badge/installers-Windows%20%7C%20macOS-0078D4?style=flat-square)](#install)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app)
 [![Rust](https://img.shields.io/badge/Rust-backend-B7410E?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-UI-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
@@ -53,7 +53,7 @@ Download the latest installer from the
 | Platform | Package | Status |
 | --- | --- | --- |
 | Windows 10 / 11 (x64) | `TextLite_x.y.z_x64-setup.exe` or `TextLite_x.y.z_x64_en-US.msi` | Built and tested |
-| macOS | [build from source](#build-from-source) | Not tested yet |
+| macOS (Apple Silicon and Intel) | `TextLite_x.y.z_universal.dmg` | Built on GitHub's macOS runners; only checked to start there |
 | Linux | [build from source](#build-from-source) | Not tested yet |
 
 Notes for Windows:
@@ -62,6 +62,14 @@ Notes for Windows:
   one. Choose **More info → Run anyway**.
 - TextLite uses the WebView2 runtime. It is part of Windows 11; on Windows 10 the setup program
   downloads it if it is missing.
+
+Notes for macOS:
+
+- Open the `.dmg` and drag TextLite to Applications.
+- The app is not notarized by Apple, so macOS blocks the first launch. Open **System Settings →
+  Privacy & Security** and choose **Open Anyway**, or run
+  `xattr -dr com.apple.quarantine /Applications/TextLite.app` once.
+- In-app updates are Windows-only for now. On macOS, get new versions from the Releases page.
 
 ## Features
 
@@ -93,7 +101,8 @@ Notes for Windows:
 - **Find in Files** and **Replace in Files**: multi-threaded, `.gitignore`-aware, streamed
   results, include and exclude globs.
 - **Command palette** (`Ctrl+Shift+P`) for every action.
-- Folder explorer with create, rename and delete (to the trash).
+- Folder explorer with create, rename and delete (to the trash). The sidebar collapses to a slim
+  icon rail with one click or `Ctrl+B`.
 - Tabs with drag reordering, and reopen closed tab.
 - Fourteen colour themes: TextLite Dark and Light, Monokai, Nord, Dracula, One Dark, Tokyo Night,
   Catppuccin Mocha and Latte, Gruvbox Dark, GitHub Dark and Light, Solarized Light and Rosé Pine
@@ -109,55 +118,19 @@ Notes for Windows:
 
 ## How it compares
 
-TextLite is not trying to replace an IDE, and it is younger than every editor below. This is
-where it is ahead today, and where it is not.
+TextLite is not trying to replace an IDE, and it is younger than every editor below.
 
 | | TextLite | Sublime Text | Notepad++ | VS Code |
 | --- | --- | --- | --- | --- |
 | Price | Free | US$99 personal licence | Free | Free |
 | Licence | MIT | Proprietary | GPL | MIT source; Microsoft licence for the official build |
-| Platforms | Windows (macOS and Linux from source) | Windows, macOS, Linux | Windows only | Windows, macOS, Linux |
+| Platforms | Windows, macOS (Linux from source) | Windows, macOS, Linux | Windows only | Windows, macOS, Linux |
 | Windows x64 installer | 4.5 MB | about 22 MB | about 7 MB | about 289 MB |
 | Command palette | Yes | Yes | No | Yes |
 | Built on | Rust + the system webview | Native, closed source | C++ / Win32 / Scintilla | Electron |
 
 <sub>Installer sizes measured on 2026-11-29: Sublime Text build 4215, Notepad++ 8.9.9.1, VS Code
 1.148.0 (system installer).</sub>
-
-**Compared with Sublime Text**
-
-- Free and open source under the MIT licence; no licence to buy and nothing closed.
-- A download about one fifth the size.
-- Legacy encodings such as GBK, Big5, Shift JIS and EUC-KR are detected when a file opens,
-  out of the box, and a save that would lose characters is refused.
-- The look is plain CSS variables, so a theme is a few dozen lines anyone can edit.
-
-**Compared with Notepad++**
-
-- One codebase for Windows, macOS and Linux, where Notepad++ is tied to Windows. (Only the
-  Windows build of TextLite is packaged and tested so far.)
-- A command palette and fuzzy Go to File are built in.
-- Find in Files runs on all cores, skips what `.gitignore` excludes, and streams results as
-  they are found.
-- Fourteen themes that switch instantly, an Auto mode that follows the system, and all settings
-  in one JSON file.
-
-**Compared with VS Code**
-
-- A download roughly sixty times smaller, and no extension host or background services to start.
-- No telemetry and no account. The only request TextLite makes on its own is the update check.
-- Legacy encodings are detected by default rather than behind a setting.
-- It stays an editor: there is less to configure and less to get in the way of opening a file
-  and typing.
-
-**Where the others are ahead**
-
-- Sublime Text and Notepad++ use far less memory; TextLite runs on a webview and needs a few
-  hundred MB.
-- All three have large plugin ecosystems. TextLite has no plugin system yet.
-- VS Code has language servers, debugging and source control built in. Sublime Text has split
-  panes and handles even larger files. Notepad++ has macros.
-- All three have years of polish behind them.
 
 ## Keyboard shortcuts
 
@@ -206,6 +179,8 @@ publish your own builds, generate a key with `npx tauri signer generate` and rep
 and `endpoints` in `src-tauri/tauri.conf.json`. `node scripts/make-latest-json.mjs` then writes the
 `latest.json` manifest that is uploaded with each release.
 
+The macOS disk image is built by the **macOS build** workflow in `.github/workflows/macos.yml`.
+
 ### Tests
 
 ```sh
@@ -243,7 +218,7 @@ Not in v0.1.0:
 - A plugin system
 - Macro recording
 - Language-server features (go to definition, diagnostics)
-- Tested and packaged macOS and Linux builds; signed Windows installers
+- Packaged Linux builds; in-app updates on macOS; code-signed and notarized installers
 
 Known trade-off: TextLite runs on a system webview, so its memory use (a few hundred MB on
 Windows) is higher than that of Notepad++ or Sublime Text.

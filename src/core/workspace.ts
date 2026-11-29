@@ -107,6 +107,8 @@ type WorkspaceEvents = {
   doc: Doc;
   cursor: undefined;
   folder: string | null;
+  /** The user opened a folder; not fired for the folder restored with the session. */
+  folderOpened: string;
   /** The project file index was (re)built. */
   index: undefined;
   /** Session data (tabs, UI state) has been read; fired once at startup. */
@@ -438,6 +440,7 @@ class Workspace {
       void this.refreshFileIndex();
     }
     this.events.emit("folder", folder);
+    if (folder) this.events.emit("folderOpened", folder);
     this.touchSession();
   }
 

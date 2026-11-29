@@ -4,6 +4,21 @@ All notable changes to TextLite are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-11-29
+
+### Added
+
+- macOS: a universal disk image for Apple Silicon and Intel, built on GitHub Actions.
+- The sidebar collapses to a slim icon rail: click the open view's icon or the new toggle
+  button, or press `Ctrl+B`. Click an icon on the rail to open that view again. Opening a folder
+  expands a collapsed sidebar.
+
+### Changed
+
+- **Help > Check for Updates** on macOS and Linux now points to the releases page; in-app
+  updates are Windows-only for now.
+- README: the comparison with other editors is now just the fact table.
+
 ## [0.1.1] - 2026-11-29
 
 ### Added
@@ -44,5 +59,6 @@ First public release.
 - Single-instance behaviour and file associations for common text formats.
 - Windows x64 installers (NSIS setup program and MSI).
 
+[0.1.2]: https://github.com/amemiya02/TextLite/releases/tag/v0.1.2
 [0.1.1]: https://github.com/amemiya02/TextLite/releases/tag/v0.1.1
 [0.1.0]: https://github.com/amemiya02/TextLite/releases/tag/v0.1.0

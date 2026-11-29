@@ -1,6 +1,6 @@
 [package]
 name = "textlite"
-version = "0.1.1"
+version = "0.1.2"
 description = "TextLite - a light-weight, fast, cross-platform text editor"
 license = "MIT"
 edition = "2021"

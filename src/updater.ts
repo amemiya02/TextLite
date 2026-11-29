@@ -8,6 +8,9 @@ import { progressToast, toast } from "./ui/dialogs";
 
 const RELEASES_URL = "https://github.com/amemiya02/TextLite/releases/latest";
 
+/** Platforms (as reported by the backend) whose releases carry no signed update package yet. */
+const NO_UPDATE_FEED = new Set(["macos", "linux"]);
+
 let busy = false;
 
 /**
@@ -21,11 +24,19 @@ export async function checkForUpdates(manual: boolean): Promise<void> {
   }
   busy = true;
   try {
+    const info = await backend.appInfo();
+    if (NO_UPDATE_FEED.has(info.os)) {
+      if (manual) {
+        toast("In-app updates are not available on this platform yet. New versions are on the releases page.", {
+          actions: [{ label: "Open Releases Page", run: () => backend.openExternal(RELEASES_URL) }],
+        });
+      }
+      return;
+    }
     const update = await backend.checkForUpdate();
     if (update) {
       offer(update);
     } else if (manual) {
-      const info = await backend.appInfo();
       toast(`TextLite ${info.version} is the latest version.`, { type: "success" });
     }
   } catch (e) {
