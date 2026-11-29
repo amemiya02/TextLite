@@ -4,6 +4,25 @@ All notable changes to TextLite are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-11-29
+
+### Added
+
+- Built-in updates: TextLite checks for a new version at startup and from
+  **Help > Check for Updates**, then downloads it, verifies its signature and installs it.
+  The automatic check can be turned off with the `checkForUpdates` setting.
+- Nine colour themes: Dracula, One Dark, Tokyo Night, Catppuccin Mocha, Catppuccin Latte,
+  Gruvbox Dark, GitHub Dark, GitHub Light and Rosé Pine Dawn.
+
+### Fixed
+
+- The executable, and so the desktop and Start menu shortcuts, showed the old placeholder icon
+  instead of the TextLite logo.
+
+### Changed
+
+- Encoding detection now uses chardetng 1.0.
+
 ## [0.1.0] - 2026-11-29
 
 First public release.
@@ -25,4 +44,5 @@ First public release.
 - Single-instance behaviour and file associations for common text formats.
 - Windows x64 installers (NSIS setup program and MSI).
 
+[0.1.1]: https://github.com/amemiya02/TextLite/releases/tag/v0.1.1
 [0.1.0]: https://github.com/amemiya02/TextLite/releases/tag/v0.1.0

@@ -32,6 +32,8 @@ export interface Settings {
   defaultEol: "auto" | "lf" | "crlf";
   /** Keep unsaved changes across restarts instead of prompting on exit. */
   hotExit: boolean;
+  /** Look for a new version shortly after startup. */
+  checkForUpdates: boolean;
   showSidebar: boolean;
   sidebarWidth: number;
   showStatusBar: boolean;
@@ -65,6 +67,7 @@ export const defaults: Settings = {
   insertFinalNewline: false,
   defaultEol: "auto",
   hotExit: true,
+  checkForUpdates: true,
   showSidebar: true,
   sidebarWidth: 250,
   showStatusBar: true,

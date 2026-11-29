@@ -7,6 +7,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { check } from "@tauri-apps/plugin-updater";
 import type { Backend, FileStat, OpenedFile, SearchEvent } from "./backend";
 
 export function createTauriBackend(): Backend {
@@ -62,6 +64,35 @@ export function createTauriBackend(): Backend {
     replaceInFiles: (root, options, replacement) => invoke("replace_in_files", { root, options, replacement }),
 
     appInfo: () => invoke("app_info"),
+
+    async checkForUpdate() {
+      const update = await check({ timeout: 30000 });
+      if (!update) return null;
+      return {
+        version: update.version,
+        currentVersion: update.currentVersion,
+        notes: update.body ?? "",
+        async download(onProgress) {
+          let downloaded = 0;
+          let total: number | null = null;
+          await update.download((event) => {
+            if (event.event === "Started") total = event.data.contentLength ?? null;
+            else if (event.event === "Progress") downloaded += event.data.chunkLength;
+            onProgress({ downloaded, total });
+          });
+        },
+        async installAndRestart() {
+          // On Windows the process ends inside install() and the installer restarts
+          // the app, so the window's size and position are saved here, not on close.
+          await invoke("save_window_state").catch(console.error);
+          await update.install();
+          await relaunch();
+        },
+        async dispose() {
+          await update.close().catch(() => {});
+        },
+      };
+    },
     takePendingPaths: () => invoke("take_pending_paths"),
 
     async onOpenPaths(handler) {

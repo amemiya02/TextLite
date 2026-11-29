@@ -234,7 +234,29 @@ export function createWebBackend(): Backend {
     },
 
     async appInfo() {
-      return { version: "0.1.0", os: "browser", arch: "preview", debug: true };
+      return { version: "0.1.1", os: "browser", arch: "preview", debug: true };
+    },
+    async checkForUpdate() {
+      // Set localStorage["textlite:mock-update"] to a version to try the update flow.
+      const version = localStorage.getItem("textlite:mock-update");
+      if (!version) return null;
+      return {
+        version,
+        currentVersion: "0.1.1",
+        notes: "",
+        async download(onProgress) {
+          const total = 4_000_000;
+          for (let downloaded = 0; downloaded <= total; downloaded += 500_000) {
+            onProgress({ downloaded, total });
+            await new Promise((r) => setTimeout(r, 150));
+          }
+        },
+        async installAndRestart() {
+          localStorage.removeItem("textlite:mock-update");
+          location.reload();
+        },
+        async dispose() {},
+      };
     },
     async takePendingPaths() {
       return [];

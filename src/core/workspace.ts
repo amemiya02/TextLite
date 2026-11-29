@@ -1036,6 +1036,27 @@ class Workspace {
     }
   }
 
+  /**
+   * Called before the app restarts itself (after an update). Unlike closing, this
+   * never asks and never discards: every unsaved buffer is written to its backup
+   * so that it comes back after the restart, whatever the hot exit setting is.
+   * Resolves to false if something could not be stored; nothing has been lost then.
+   */
+  async prepareRestart(): Promise<boolean> {
+    const settingsDoc = this.docs.find((d) => d.kind === "settings" && d.dirty);
+    if (settingsDoc && !(await this.close(settingsDoc))) return false;
+
+    const dirty = this.docs.filter((d) => d.dirty && d.kind === "file");
+    let stored = (await Promise.all(dirty.map((d) => this.writeBackup(d)))).every(Boolean);
+    this.touchSession.cancel();
+    await this.persistSession().catch((e) => {
+      console.error(e);
+      stored = false;
+    });
+    settings.flush();
+    return stored;
+  }
+
   /** Called before the window closes. Resolves to false to keep it open. */
   async prepareClose(): Promise<boolean> {
     // Settings are not part of the session, so unsaved edits there always ask.

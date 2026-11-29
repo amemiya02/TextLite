@@ -105,9 +105,9 @@ pub fn decode(bytes: Vec<u8>, forced: Option<&str>) -> Result<Decoded, String> {
 
     let binary = looks_binary(&bytes);
     let sample = &bytes[..bytes.len().min(1 << 20)];
-    let mut detector = chardetng::EncodingDetector::new();
+    let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Allow);
     detector.feed(sample, sample.len() == bytes.len());
-    let enc = detector.guess(None, true);
+    let enc = detector.guess(None, chardetng::Utf8Detection::Allow);
     Ok(decode_as(&bytes, enc, binary))
 }
 

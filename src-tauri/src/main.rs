@@ -448,20 +448,33 @@ fn take_pending_paths(state: State<'_, AppState>) -> Vec<String> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AppInfo {
-    version: &'static str,
+    version: String,
     os: &'static str,
     arch: &'static str,
     debug: bool,
 }
 
 #[tauri::command]
-fn app_info() -> AppInfo {
+fn app_info(app: tauri::AppHandle) -> AppInfo {
     AppInfo {
-        version: env!("CARGO_PKG_VERSION"),
+        // The version from tauri.conf.json: the one the updater compares against.
+        version: app.package_info().version.to_string(),
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         debug: cfg!(debug_assertions),
     }
+}
+
+/// Writes the window's size and position now. An update ends the process
+/// without the usual close events, which is when this is normally saved.
+#[tauri::command]
+fn save_window_state(_app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+        _app.save_window_state(StateFlags::all()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn main() {
@@ -480,7 +493,9 @@ fn main() {
                     let _ = window.set_focus();
                 }
             }))
-            .plugin(tauri_plugin_window_state::Builder::default().build());
+            .plugin(tauri_plugin_window_state::Builder::default().build())
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .plugin(tauri_plugin_process::init());
     }
 
     let app = builder
@@ -510,6 +525,7 @@ fn main() {
             list_state,
             take_pending_paths,
             app_info,
+            save_window_state,
             search::list_files,
             search::search_in_files,
             search::cancel_search,

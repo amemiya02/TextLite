@@ -14,7 +14,16 @@ export const themes: Theme[] = [
   { id: "light", label: "TextLite Light", dark: false },
   { id: "monokai", label: "Monokai", dark: true },
   { id: "nord", label: "Nord", dark: true },
+  { id: "dracula", label: "Dracula", dark: true },
+  { id: "one-dark", label: "One Dark", dark: true },
+  { id: "tokyo-night", label: "Tokyo Night", dark: true },
+  { id: "catppuccin-mocha", label: "Catppuccin Mocha", dark: true },
+  { id: "gruvbox-dark", label: "Gruvbox Dark", dark: true },
+  { id: "github-dark", label: "GitHub Dark", dark: true },
   { id: "solarized-light", label: "Solarized Light", dark: false },
+  { id: "github-light", label: "GitHub Light", dark: false },
+  { id: "catppuccin-latte", label: "Catppuccin Latte", dark: false },
+  { id: "rose-pine-dawn", label: "Rosé Pine Dawn", dark: false },
 ];
 
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");

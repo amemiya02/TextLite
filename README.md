@@ -6,7 +6,7 @@
 
 **A light-weight, fast text and code editor for the desktop.**
 
-A 3 MB installer, a window in well under a second, and the editing features you reach for every day.
+A 4.5 MB installer, a window in under a second, and the editing features you reach for every day.
 
 [![Release](https://img.shields.io/github/v/release/amemiya02/TextLite?style=flat-square&color=5B5FEA&label=release)](https://github.com/amemiya02/TextLite/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/amemiya02/TextLite/total?style=flat-square&color=5B5FEA)](https://github.com/amemiya02/TextLite/releases)
@@ -20,7 +20,7 @@ A 3 MB installer, a window in well under a second, and the editing features you 
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Install](#install) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#build-from-source) · [Roadmap](#roadmap)
+[Install](#install) · [Features](#features) · [Comparison](#how-it-compares) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#build-from-source) · [Roadmap](#roadmap)
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
@@ -38,12 +38,12 @@ I/O, encoding conversion, project-wide search) runs in Rust, off the UI thread.
 
 | | |
 | --- | --- |
-| Installer | 3.3 MB (setup `.exe`) · 4.6 MB (`.msi`) |
-| Installed executable | about 13 MB |
-| Cold start to a usable window | about 0.65 s |
-| Opening a 60 MB, 800,000-line log | about 0.6 s |
+| Installer | 4.5 MB (setup `.exe`) · 6.1 MB (`.msi`) |
+| Installed executable | about 16 MB |
+| Cold start to a usable window | 0.6–0.8 s |
+| Opening a 60 MB, 800,000-line log | about 0.7 s |
 
-<sub>Measured with v0.1.0 on one Windows 11 laptop. Your numbers will differ.</sub>
+<sub>Measured with v0.1.1 on one Windows 11 laptop. Your numbers will differ.</sub>
 
 ## Install
 
@@ -95,14 +95,69 @@ Notes for Windows:
 - **Command palette** (`Ctrl+Shift+P`) for every action.
 - Folder explorer with create, rename and delete (to the trash).
 - Tabs with drag reordering, and reopen closed tab.
-- Five colour themes (TextLite Dark and Light, Monokai, Nord, Solarized Light), plus an Auto mode
-  that follows the system.
+- Fourteen colour themes: TextLite Dark and Light, Monokai, Nord, Dracula, One Dark, Tokyo Night,
+  Catppuccin Mocha and Latte, Gruvbox Dark, GitHub Dark and Light, Solarized Light and Rosé Pine
+  Dawn, plus an Auto mode that follows the system.
+- Built-in updates: TextLite checks for a new version at startup, then downloads it, verifies its
+  signature and installs it when you say so. Turn the check off with `"checkForUpdates": false`.
 - Single instance: opening a file from the shell reuses the running window.
 - Settings are a JSON file you edit in the editor (`Ctrl+,`).
 
 <div align="center">
 <img src="docs/screenshot-palette.png" width="720" alt="The command palette open over the editor">
 </div>
+
+## How it compares
+
+TextLite is not trying to replace an IDE, and it is younger than every editor below. This is
+where it is ahead today, and where it is not.
+
+| | TextLite | Sublime Text | Notepad++ | VS Code |
+| --- | --- | --- | --- | --- |
+| Price | Free | US$99 personal licence | Free | Free |
+| Licence | MIT | Proprietary | GPL | MIT source; Microsoft licence for the official build |
+| Platforms | Windows (macOS and Linux from source) | Windows, macOS, Linux | Windows only | Windows, macOS, Linux |
+| Windows x64 installer | 4.5 MB | about 22 MB | about 7 MB | about 289 MB |
+| Command palette | Yes | Yes | No | Yes |
+| Built on | Rust + the system webview | Native, closed source | C++ / Win32 / Scintilla | Electron |
+
+<sub>Installer sizes measured on 2026-11-29: Sublime Text build 4215, Notepad++ 8.9.9.1, VS Code
+1.148.0 (system installer).</sub>
+
+**Compared with Sublime Text**
+
+- Free and open source under the MIT licence; no licence to buy and nothing closed.
+- A download about one fifth the size.
+- Legacy encodings such as GBK, Big5, Shift JIS and EUC-KR are detected when a file opens,
+  out of the box, and a save that would lose characters is refused.
+- The look is plain CSS variables, so a theme is a few dozen lines anyone can edit.
+
+**Compared with Notepad++**
+
+- One codebase for Windows, macOS and Linux, where Notepad++ is tied to Windows. (Only the
+  Windows build of TextLite is packaged and tested so far.)
+- A command palette and fuzzy Go to File are built in.
+- Find in Files runs on all cores, skips what `.gitignore` excludes, and streams results as
+  they are found.
+- Fourteen themes that switch instantly, an Auto mode that follows the system, and all settings
+  in one JSON file.
+
+**Compared with VS Code**
+
+- A download roughly sixty times smaller, and no extension host or background services to start.
+- No telemetry and no account. The only request TextLite makes on its own is the update check.
+- Legacy encodings are detected by default rather than behind a setting.
+- It stays an editor: there is less to configure and less to get in the way of opening a file
+  and typing.
+
+**Where the others are ahead**
+
+- Sublime Text and Notepad++ use far less memory; TextLite runs on a webview and needs a few
+  hundred MB.
+- All three have large plugin ecosystems. TextLite has no plugin system yet.
+- VS Code has language servers, debugging and source control built in. Sublime Text has split
+  panes and handles even larger files. Notepad++ has macros.
+- All three have years of polish behind them.
 
 ## Keyboard shortcuts
 
@@ -145,6 +200,12 @@ npm run app:build    # optimised build + installers in src-tauri/target/release/
 
 `npx tauri build --no-bundle` produces just the executable (`src-tauri/target/release/textlite`).
 
+`npm run app:release` also produces the signed packages the built-in updater installs. It needs
+the private signing key in `TAURI_SIGNING_PRIVATE_KEY`, which is not in this repository. If you
+publish your own builds, generate a key with `npx tauri signer generate` and replace `pubkey`
+and `endpoints` in `src-tauri/tauri.conf.json`. `node scripts/make-latest-json.mjs` then writes the
+`latest.json` manifest that is uploaded with each release.
+
 ### Tests
 
 ```sh
@@ -164,6 +225,7 @@ working on the interface.
 ```
 src/                 UI (TypeScript, no framework)
   core/              backend bridge, workspace (documents, session), settings, commands
+  updater.ts         update check, download and install
   editor/            CodeMirror setup, find bar, language detection, text commands
   ui/                tabs, explorer, search view, palette, menus, dialogs, status bar
   styles/            app chrome and colour themes (CSS variables)

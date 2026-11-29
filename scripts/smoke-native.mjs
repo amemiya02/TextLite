@@ -20,7 +20,14 @@ const exe = process.argv[2] ?? path.join(root, "src-tauri", "target", "release",
 const PORT = 9333;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "textlite-smoke-"));
 const shots = process.env.SMOKE_SHOTS ?? tmp;
-const stateDir = path.join(process.env.APPDATA ?? "", "dev.textlite.editor", "state");
+// TEXTLITE_APP_ID: the identifier the executable was built with. A build made with
+// another identifier keeps its own state, so the test leaves a real install alone.
+const appId = process.env.TEXTLITE_APP_ID ?? "dev.textlite.editor";
+// TEXTLITE_APP_VERSION: the version the executable was built as, if not the one in tauri.conf.json.
+const appVersion =
+  process.env.TEXTLITE_APP_VERSION ??
+  JSON.parse(fs.readFileSync(path.join(root, "src-tauri", "tauri.conf.json"), "utf8")).version;
+const stateDir = path.join(process.env.APPDATA ?? "", appId, "state");
 
 const results = [];
 const check = (name, ok, detail = "") => {
@@ -153,7 +160,7 @@ try {
   check("starts and becomes interactive", true, `${Date.now() - t0} ms from process spawn to ready`);
 
   const info = await cdp.run("return window.textlite.backend.appInfo()");
-  check("backend responds", info?.version === "0.1.0" && info.debug === false, js(info));
+  check("backend responds", info?.version === appVersion && info.debug === false, js(info));
 
   const tabs = await cdp.run(
     "await new Promise(r => setTimeout(r, 300)); return window.textlite.workspace.docs.map(d => d.name)",

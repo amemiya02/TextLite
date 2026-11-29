@@ -8,6 +8,7 @@ import { settings, type Settings } from "./core/settings";
 import { basename, errorMessage } from "./core/util";
 import { workspace } from "./core/workspace";
 import { applyTheme, onSystemThemeChange } from "./themes";
+import { checkForUpdates } from "./updater";
 import { toast } from "./ui/dialogs";
 import { createLayout, type Layout } from "./ui/layout";
 import { menuOpen } from "./ui/menu";
@@ -104,6 +105,15 @@ async function start(): Promise<void> {
   setInterval(() => {
     if (document.hasFocus()) void workspace.checkDisk();
   }, 3000);
+
+  // Look for a new version once the app has settled. Development builds skip it.
+  if (backend.native && settings.get("checkForUpdates")) {
+    setTimeout(() => {
+      void backend.appInfo().then((info) => {
+        if (!info.debug) void checkForUpdates(false);
+      });
+    }, 5000);
+  }
 }
 
 start().catch((e) => {

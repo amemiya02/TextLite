@@ -64,6 +64,24 @@ export interface AppInfo {
   debug: boolean;
 }
 
+export interface UpdateProgress {
+  downloaded: number;
+  /** Null when the server does not say how large the download is. */
+  total: number | null;
+}
+
+export interface AvailableUpdate {
+  version: string;
+  currentVersion: string;
+  notes: string;
+  /** Downloads the update and verifies its signature. */
+  download(onProgress: (progress: UpdateProgress) => void): Promise<void>;
+  /** Installs the downloaded update and restarts. On Windows this ends the process. */
+  installAndRestart(): Promise<void>;
+  /** Releases the update (and its downloaded data) when it will not be installed. */
+  dispose(): Promise<void>;
+}
+
 export interface Backend {
   /** True in the desktop app, false for the in-browser stand-in. */
   readonly native: boolean;
@@ -90,6 +108,8 @@ export interface Backend {
   replaceInFiles(root: string, options: SearchOptions, replacement: string): Promise<ReplaceSummary>;
 
   appInfo(): Promise<AppInfo>;
+  /** Resolves to null when this is the latest version. */
+  checkForUpdate(): Promise<AvailableUpdate | null>;
   takePendingPaths(): Promise<string[]>;
   /** Resolves once the listener is registered. */
   onOpenPaths(handler: (paths: string[]) => void): Promise<void>;

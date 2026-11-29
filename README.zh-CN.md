@@ -6,7 +6,7 @@
 
 **轻量、快速的桌面文本与代码编辑器。**
 
-安装包只有 3 MB，不到一秒即可打开窗口，日常编辑需要的功能一应俱全。
+安装包只有 4.5 MB，不到一秒即可打开窗口，日常编辑需要的功能一应俱全。
 
 [![Release](https://img.shields.io/github/v/release/amemiya02/TextLite?style=flat-square&color=5B5FEA&label=release)](https://github.com/amemiya02/TextLite/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/amemiya02/TextLite/total?style=flat-square&color=5B5FEA)](https://github.com/amemiya02/TextLite/releases)
@@ -20,7 +20,7 @@
 
 [English](README.md) · **简体中文**
 
-[安装](#安装) · [功能](#功能) · [快捷键](#快捷键) · [从源码构建](#从源码构建) · [路线图](#路线图)
+[安装](#安装) · [功能](#功能) · [比较](#与其他编辑器的比较) · [快捷键](#快捷键) · [从源码构建](#从源码构建) · [路线图](#路线图)
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
@@ -37,12 +37,12 @@ WebView，编辑器核心是 [CodeMirror 6](https://codemirror.net)。应用不�
 
 | | |
 | --- | --- |
-| 安装包 | 3.3 MB（setup `.exe`）· 4.6 MB（`.msi`） |
-| 安装后的可执行文件 | 约 13 MB |
-| 冷启动到窗口可用 | 约 0.65 秒 |
-| 打开 60 MB、80 万行的日志文件 | 约 0.6 秒 |
+| 安装包 | 4.5 MB（setup `.exe`）· 6.1 MB（`.msi`） |
+| 安装后的可执行文件 | 约 16 MB |
+| 冷启动到窗口可用 | 0.6–0.8 秒 |
+| 打开 60 MB、80 万行的日志文件 | 约 0.7 秒 |
 
-<sub>以上数据为 v0.1.0 在一台 Windows 11 笔记本上的实测结果，不同机器会有差异。</sub>
+<sub>以上数据为 v0.1.1 在一台 Windows 11 笔记本上的实测结果，不同机器会有差异。</sub>
 
 ## 安装
 
@@ -87,13 +87,57 @@ Windows 用户请注意：
 - **命令面板**（`Ctrl+Shift+P`）：所有操作都可以从这里执行。
 - 文件夹浏览器：新建、重命名、删除（移入回收站）。
 - 标签页可拖动排序，可重新打开已关闭的标签页。
-- 五套配色主题（TextLite Dark、TextLite Light、Monokai、Nord、Solarized Light），另有跟随系统明暗的自动模式。
+- 十四套配色主题：TextLite Dark、TextLite Light、Monokai、Nord、Dracula、One Dark、Tokyo Night、Catppuccin Mocha、Catppuccin Latte、Gruvbox Dark、GitHub Dark、GitHub Light、Solarized Light、Rosé Pine Dawn，另有跟随系统明暗的自动模式。
+- 内置更新：启动时检查新版本，经你确认后下载、校验签名并安装。可通过 `"checkForUpdates": false` 关闭自动检查。
 - 单实例：从资源管理器打开文件时复用已有窗口。
 - 设置是一个 JSON 文件，直接在编辑器中修改（`Ctrl+,`）。
 
 <div align="center">
 <img src="docs/screenshot-palette.png" width="720" alt="在编辑器上方打开的命令面板">
 </div>
+
+## 与其他编辑器的比较
+
+TextLite 并不打算取代 IDE，它也比下面每一款编辑器都年轻。以下是它目前领先的地方，以及尚不如人的地方。
+
+| | TextLite | Sublime Text | Notepad++ | VS Code |
+| --- | --- | --- | --- | --- |
+| 价格 | 免费 | 个人许可证 99 美元 | 免费 | 免费 |
+| 许可证 | MIT | 专有软件 | GPL | 源码为 MIT；官方构建版使用微软许可证 |
+| 平台 | Windows（macOS 与 Linux 需从源码构建） | Windows、macOS、Linux | 仅 Windows | Windows、macOS、Linux |
+| Windows x64 安装包 | 4.5 MB | 约 22 MB | 约 7 MB | 约 289 MB |
+| 命令面板 | 有 | 有 | 无 | 有 |
+| 技术基础 | Rust + 系统 WebView | 原生，闭源 | C++ / Win32 / Scintilla | Electron |
+
+<sub>安装包大小于 2026-11-29 测得：Sublime Text build 4215、Notepad++ 8.9.9.1、VS Code 1.148.0（系统安装版）。</sub>
+
+**与 Sublime Text 相比**
+
+- 以 MIT 许可证免费开源，无需购买许可证，也没有闭源部分。
+- 下载体积约为其五分之一。
+- 打开文件时自动识别 GBK、Big5、Shift JIS、EUC-KR 等传统编码，开箱即用；会丢失字符的保存会被拒绝。
+- 外观完全由 CSS 变量定义，一套主题只有几十行，任何人都能修改。
+
+**与 Notepad++ 相比**
+
+- 同一套代码面向 Windows、macOS 和 Linux，而 Notepad++ 只能在 Windows 上运行。（目前 TextLite 只有 Windows 版本经过打包和测试。）
+- 内置命令面板和模糊匹配的“转到文件”。
+- “在文件中查找”使用全部 CPU 核心，跳过 `.gitignore` 排除的内容，并边搜索边返回结果。
+- 十四套主题即时切换，可跟随系统自动切换明暗，所有设置集中在一个 JSON 文件中。
+
+**与 VS Code 相比**
+
+- 下载体积约为其六十分之一，启动时没有扩展宿主和后台服务需要加载。
+- 没有遥测，无需账号。TextLite 唯一会主动发出的网络请求是检查更新。
+- 默认就会识别传统编码，而不需要先打开某个设置。
+- 它始终只是一个编辑器：需要配置的东西更少，打开文件就能开始输入。
+
+**其他编辑器领先的地方**
+
+- Sublime Text 和 Notepad++ 的内存占用低得多；TextLite 运行在 WebView 之上，需要几百 MB 内存。
+- 三者都有庞大的插件生态，TextLite 目前还没有插件系统。
+- VS Code 内置语言服务器、调试和版本控制；Sublime Text 支持分屏，能处理更大的文件；Notepad++ 支持宏。
+- 三者都经过了多年的打磨。
 
 ## 快捷键
 
@@ -135,6 +179,11 @@ npm run app:build    # 优化构建，安装包输出到 src-tauri/target/releas
 
 `npx tauri build --no-bundle` 只生成可执行文件（`src-tauri/target/release/textlite`）。
 
+`npm run app:release` 还会生成内置更新功能所需的签名安装包。它需要通过 `TAURI_SIGNING_PRIVATE_KEY`
+提供私钥，而私钥不在本仓库中。如果你要发布自己的构建，请用 `npx tauri signer generate` 生成密钥，
+并替换 `src-tauri/tauri.conf.json` 中的 `pubkey` 和 `endpoints`。之后运行 `node scripts/make-latest-json.mjs`
+生成随每个版本一起上传的 `latest.json` 清单。
+
 ### 测试
 
 ```sh
@@ -152,6 +201,7 @@ node scripts/smoke-native.mjs       # Windows：对已构建应用的端到端�
 ```
 src/                 界面（TypeScript，未使用框架）
   core/              后端桥接、工作区（文档、会话）、设置、命令
+  updater.ts         检查、下载并安装更新
   editor/            CodeMirror 配置、查找栏、语言识别、文本命令
   ui/                标签页、文件浏览器、搜索视图、命令面板、菜单、对话框、状态栏
   styles/            应用外观与配色主题（CSS 变量）

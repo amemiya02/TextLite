@@ -32,6 +32,7 @@ import { openFind } from "./editor/findPanel";
 import { languageNames } from "./editor/languages";
 import * as text from "./editor/textCommands";
 import { applyTheme, themes } from "./themes";
+import { checkForUpdates } from "./updater";
 import { confirmDialog, toast } from "./ui/dialogs";
 import { openMenu } from "./ui/menu";
 import type { MenuDefinition } from "./ui/menubar";
@@ -381,6 +382,7 @@ export function registerAppCommands(ui: UiApi): void {
     { id: "prefs.settings", title: "Open Settings", category: "Preferences", key: "Mod+,", run: () => workspace.openSettings() },
     { id: "prefs.resetSettings", title: "Reset All Settings to Defaults", category: "Preferences", run: () => settings.replace({}) },
     { id: "help.shortcuts", title: "Keyboard Shortcuts", category: "Help", hidden: true, run: () => openPalette(">") },
+    { id: "help.checkUpdates", title: "Check for Updates…", category: "Help", run: () => checkForUpdates(true) },
     { id: "help.about", title: "About TextLite", category: "Help", run: about },
   ];
   registerCommands(commands);
@@ -532,6 +534,7 @@ export const menuDefinitions: MenuDefinition[] = [
       { command: "view.palette", label: "All Commands and Shortcuts…" },
       { command: "prefs.settings" },
       "separator",
+      { command: "help.checkUpdates" },
       { command: "help.about" },
     ],
   },

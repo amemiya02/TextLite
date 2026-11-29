@@ -152,11 +152,36 @@ export interface ToastOptions {
 
 let toastHost: HTMLElement | null = null;
 
-export function toast(message: string, options: ToastOptions = {}): () => void {
+function toasts(): HTMLElement {
   if (!toastHost) {
     toastHost = h("div", { class: "toasts", role: "status", "aria-live": "polite" });
     document.body.append(toastHost);
   }
+  return toastHost;
+}
+
+export interface ProgressToast {
+  update(message: string): void;
+  close(): void;
+}
+
+/** A toast for a running task: it stays until closed and its text can change. */
+export function progressToast(message: string): ProgressToast {
+  const body = h("div", { class: "toast-body" }, message);
+  const el = h("div", { class: "toast info" }, body);
+  toasts().append(el);
+  return {
+    update(next) {
+      body.textContent = next;
+    },
+    close() {
+      el.classList.add("leaving");
+      setTimeout(() => el.remove(), 160);
+    },
+  };
+}
+
+export function toast(message: string, options: ToastOptions = {}): () => void {
   const type = options.type ?? "info";
   const sticky = options.actions && options.actions.length > 0;
   const timeout = options.timeout ?? (sticky ? 0 : type === "error" ? 8000 : 4000);
@@ -191,7 +216,7 @@ export function toast(message: string, options: ToastOptions = {}): () => void {
       : null,
     h("button", { class: "icon-button toast-close", type: "button", title: "Dismiss", "aria-label": "Dismiss", onClick: dismiss }, icon("close", 14)),
   );
-  toastHost.append(el);
+  toasts().append(el);
   if (timeout > 0) setTimeout(dismiss, timeout);
   return dismiss;
 }
