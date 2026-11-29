@@ -227,13 +227,24 @@ try {
     await w.setFolder(${js(tmp)});
     await w.refreshFileIndex();
     await new Promise(r => setTimeout(r, 400));
-    return { files: [...w.fileIndex().files].sort(), rows: [...document.querySelectorAll(".tree-row")].map(r => r.textContent) };`);
+    const rows = [...document.querySelectorAll(".tree-row")];
+    const iconOf = (name) => rows.find(r => r.textContent === name)?.querySelector(".file-icon") ?? null;
+    // The drawing is a data: image; loading it the same way shows the content policy lets it through.
+    const image = /^url\\("(data:image.*)"\\)$/.exec(iconOf("a.txt") ? getComputedStyle(iconOf("a.txt")).backgroundImage : "")?.[1];
+    const drawn = image ? await new Promise(r => { const i = new Image(); i.onload = () => r(true); i.onerror = () => r(false); i.src = image; }) : false;
+    const icons = { file: iconOf("a.txt")?.className, folder: iconOf("sub")?.className, drawn };
+    return { files: [...w.fileIndex().files].sort(), rows: rows.map(r => r.textContent), icons };`);
   check(
     "indexes the folder and respects .gitignore",
     index.files.includes("sub/code.rs") && index.files.includes("a.txt") && !index.files.some((f) => f.startsWith("ignored/")),
     js(index.files),
   );
   check("explorer lists the folder", index.rows.includes("sub") && index.rows.includes("a.txt"), js(index.rows));
+  check(
+    "explorer shows file-type icons",
+    index.icons.file === "file-icon fi-document" && index.icons.folder === "file-icon fi-folder" && index.icons.drawn === true,
+    js(index.icons),
+  );
 
   const search = await cdp.run(`
     const b = window.textlite.backend; const out = { files: {}, done: null };

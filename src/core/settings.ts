@@ -38,6 +38,8 @@ export interface Settings {
   sidebarWidth: number;
   showStatusBar: boolean;
   showMenuBar: boolean;
+  /** File-type icons in the explorer, the tabs and the file pickers. */
+  fileIcons: boolean;
   /**
    * Shortcut overrides: command id -> key combination such as "Ctrl+Shift+K".
    * An empty string removes the command's shortcut.
@@ -77,6 +79,7 @@ export const defaults: Settings = {
   sidebarWidth: 250,
   showStatusBar: true,
   showMenuBar: true,
+  fileIcons: true,
   keybindings: {},
 };
 

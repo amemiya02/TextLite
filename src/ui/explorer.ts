@@ -5,6 +5,7 @@ import { runCommand } from "../core/commands";
 import { basename, dirname, errorMessage, h, icon, isInside, joinPath, normPath, samePath } from "../core/util";
 import { workspace } from "../core/workspace";
 import { confirmDialog, promptDialog, toast } from "./dialogs";
+import { fileIcon, folderIcon } from "./fileIcons";
 import { openMenu, type MenuEntry } from "./menu";
 
 interface Row {
@@ -104,6 +105,7 @@ export function createExplorer(): Explorer {
           style: `padding-left:${8 + depth * 14}px`,
         },
         h("span", { class: "tree-twist" }, entry.isDir ? icon("chevron", 14) : null),
+        entry.isDir ? folderIcon(open) : fileIcon(entry.name),
         h("span", { class: "tree-name" }, entry.name),
       );
       if (entry.isDir) row.setAttribute("aria-expanded", String(open));

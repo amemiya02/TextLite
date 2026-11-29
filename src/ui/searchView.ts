@@ -5,6 +5,7 @@ import { runCommand } from "../core/commands";
 import { basename, debounce, dirname, errorMessage, h, icon } from "../core/util";
 import { workspace } from "../core/workspace";
 import { confirmDialog, toast } from "./dialogs";
+import { fileIcon } from "./fileIcons";
 
 const MAX_RESULTS = 5000;
 const MATCHES_SHOWN_PER_FILE = 200;
@@ -145,6 +146,7 @@ export function createSearchView(): SearchView {
       "button",
       { class: "search-file", type: "button", title: path, "aria-expanded": "true" },
       h("span", { class: "tree-twist" }, icon("chevron", 14)),
+      fileIcon(basename(rel)),
       h("span", { class: "search-file-name" }, basename(rel)),
       dir ? h("span", { class: "search-file-dir" }, dir) : null,
       h("span", { class: "badge" }, String(matches.length)),

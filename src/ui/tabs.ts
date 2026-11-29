@@ -4,6 +4,7 @@ import { runCommand } from "../core/commands";
 import { backend } from "../core/backend";
 import { h, icon } from "../core/util";
 import { workspace, type Doc } from "../core/workspace";
+import { fileIcon, setFileIcon } from "./fileIcons";
 import { openMenu } from "./menu";
 
 const DRAG_THRESHOLD = 6;
@@ -27,6 +28,7 @@ export function createTabs(): HTMLElement {
     const el = h(
       "div",
       { class: "tab", role: "tab", dataset: { id: doc.id } },
+      fileIcon(doc.name, doc.language),
       h("span", { class: "tab-label" }),
       h(
         "button",
@@ -78,7 +80,9 @@ export function createTabs(): HTMLElement {
         el = build(doc);
         elements.set(doc.id, el);
       }
-      const label = el.firstElementChild as HTMLElement;
+      // A rename or a new language can change the icon.
+      setFileIcon(el.firstElementChild as HTMLElement, doc.name, doc.language);
+      const label = el.children[1] as HTMLElement;
       if (label.textContent !== doc.name) label.textContent = doc.name;
       el.title = tabTitle(doc);
       el.classList.toggle("active", doc === workspace.active);

@@ -533,6 +533,29 @@ input::placeholder {
   text-overflow: ellipsis;
 }
 
+/* File-type icons: fileIcons.ts adds one background-image rule per type in use. */
+.file-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  /* Longhands: a shorthand here would also reset the image those rules set. */
+  background-position: center;
+  background-size: contain;
+  background-repeat: no-repeat;
+}
+.no-file-icons .file-icon {
+  display: none;
+}
+.tree-row .file-icon {
+  margin-right: 4px;
+}
+.tab .file-icon {
+  margin-right: 2px;
+}
+.tab.missing .file-icon {
+  opacity: 0.5;
+}
+
 /* ---- find in files ------------------------------------------------------------ */
 
 .search-form {
@@ -991,8 +1014,10 @@ input::placeholder {
   background: var(--accent-soft);
 }
 .quickpick-check {
-  width: 14px;
+  width: 16px;
   flex: none;
+  display: grid;
+  place-items: center;
   color: var(--accent);
 }
 .quickpick-label {
@@ -1054,6 +1079,10 @@ input::placeholder {
 }
 .modal-detail {
   color: var(--fg-muted);
+  /* Long texts such as licence notices keep their paragraphs and scroll. */
+  white-space: pre-line;
+  max-height: 50vh;
+  overflow-y: auto;
 }
 .modal-error {
   min-height: 17px;

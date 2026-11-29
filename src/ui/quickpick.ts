@@ -2,6 +2,7 @@
 // and every "choose one of these" prompt.
 
 import { fuzzyScore, h, highlighted, icon } from "../core/util";
+import { fileIcon, folderIcon } from "./fileIcons";
 
 export interface PickItem {
   label: string;
@@ -11,6 +12,8 @@ export interface PickItem {
   positions?: number[];
   descriptionPositions?: number[];
   checked?: boolean;
+  /** Shows an icon in front: for "file", the one that fits the label as a file name. A check mark takes its place. */
+  kind?: "file" | "folder";
   data?: unknown;
 }
 
@@ -86,7 +89,7 @@ export function openQuickPick(options: QuickPickOptions): QuickPickHandle {
       const row = h(
         "div",
         { class: "quickpick-item", role: "option" },
-        h("span", { class: "quickpick-check" }, item.checked ? icon("check", 14) : null),
+        h("span", { class: "quickpick-check" }, item.checked ? icon("check", 14) : leadingIcon(item)),
         h("span", { class: "quickpick-label" }, highlighted(item.label, item.positions)),
         item.description
           ? h("span", { class: "quickpick-description" }, highlighted(item.description, item.descriptionPositions))
@@ -159,6 +162,11 @@ export function openQuickPick(options: QuickPickOptions): QuickPickHandle {
     },
     close: () => close(true),
   };
+}
+
+function leadingIcon(item: PickItem): HTMLElement | null {
+  if (item.kind === "file") return fileIcon(item.label);
+  return item.kind === "folder" ? folderIcon() : null;
 }
 
 /** Fuzzy-filters items by label and description, best matches first. */

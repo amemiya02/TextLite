@@ -43,6 +43,7 @@ export function applyTheme(setting: string): Theme {
   active = resolveTheme(setting);
   const root = document.documentElement;
   root.dataset.theme = active.id;
+  root.dataset.themeKind = active.dark ? "dark" : "light";
   root.style.colorScheme = active.dark ? "dark" : "light";
   backend?.setWindowTheme(active.dark);
   return active;

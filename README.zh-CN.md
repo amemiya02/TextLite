@@ -94,6 +94,7 @@ macOS 用户请注意：
 - **在文件中查找 / 替换**：多线程、遵循 `.gitignore`、结果流式返回，支持包含与排除的 glob 模式。
 - **命令面板**（`Ctrl+Shift+P`）：所有操作都可以从这里执行。
 - 文件夹浏览器：新建、重命名、删除（移入回收站）。侧边栏可一键（或按 `Ctrl+B`）折叠成一条窄图标栏。
+- 文件类型图标：显示在文件浏览器、标签页、转到文件和搜索结果中，覆盖约 790 种扩展名和 920 个常见文件名。可通过 **View > File Icons** 或 `"fileIcons": false` 关闭。
 - 标签页可拖动排序，可重新打开已关闭的标签页。
 - 十四套配色主题：TextLite Dark、TextLite Light、Monokai、Nord、Dracula、One Dark、Tokyo Night、Catppuccin Mocha、Catppuccin Latte、Gruvbox Dark、GitHub Dark、GitHub Light、Solarized Light、Rosé Pine Dawn，另有跟随系统明暗的自动模式。
 - 内置更新：启动时检查新版本，经你确认后下载、校验签名并安装。可通过 `"checkForUpdates": false` 关闭自动检查。
@@ -192,6 +193,9 @@ node scripts/smoke-native.mjs       # Windows：对已构建应用的端到端�
 
 `npm run dev` 会在浏览器中单独运行界面，并使用内存中的模拟文件系统，适合调试界面。
 
+`npm run icons` 会重新生成 `src/ui/fileIcons.data.ts`；要包含哪些图标，由 `scripts/gen-file-icons.mjs`
+开头的列表决定。
+
 ## 项目结构
 
 ```
@@ -199,7 +203,8 @@ src/                 界面（TypeScript，未使用框架）
   core/              后端桥接、工作区（文档、会话）、设置、命令
   updater.ts         检查、下载并安装更新
   editor/            CodeMirror 配置、查找栏、书签、符号、语言识别、文本命令
-  ui/                标签页、文件浏览器、搜索视图、命令面板、菜单、对话框、状态栏、快捷键编辑器
+  ui/                标签页、文件浏览器、搜索视图、命令面板、菜单、对话框、状态栏、快捷键编辑器、
+                     文件类型图标
   styles/            应用外观与配色主题（CSS 变量）
 src-tauri/src/       Rust 后端
   main.rs            文件读写、原子化写入、状态存储、单实例、启动参数
@@ -232,7 +237,9 @@ TextLite 的实现离不开 [Tauri](https://tauri.app)、[CodeMirror](https://co
 [encoding_rs](https://github.com/hsivonen/encoding_rs) 与
 [chardetng](https://github.com/hsivonen/chardetng)，以及负责搜索的
 [ignore](https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore) 和
-[regex](https://github.com/rust-lang/regex)。
+[regex](https://github.com/rust-lang/regex)。文件类型图标来自
+[Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme)（MIT 许可），详见
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 许可证
 

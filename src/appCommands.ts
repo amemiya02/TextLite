@@ -35,6 +35,7 @@ import * as text from "./editor/textCommands";
 import { applyTheme, themes } from "./themes";
 import { checkForUpdates } from "./updater";
 import { confirmDialog, toast } from "./ui/dialogs";
+import { ICONS_LICENSE } from "./ui/fileIcons.data";
 import { openKeybindings } from "./ui/keybindings";
 import { pickLocation } from "./ui/locations";
 import { openMenu } from "./ui/menu";
@@ -257,10 +258,21 @@ function listBookmarks(): void {
 
 async function about(): Promise<void> {
   const info = await backend.appInfo();
-  await confirmDialog({
+  const answer = await confirmDialog({
     title: "TextLite",
     message: `Version ${info.version} (${info.os} ${info.arch})`,
     detail: "A light-weight, fast, cross-platform text editor. Built with Tauri and CodeMirror.",
+    buttons: [
+      { id: "ok", label: "OK", primary: true },
+      { id: "notices", label: "Third-Party Notices" },
+    ],
+    cancelId: "ok",
+  });
+  if (answer !== "notices") return;
+  await confirmDialog({
+    title: "Third-Party Notices",
+    message: "The file-type icons are from Material Icon Theme.",
+    detail: ICONS_LICENSE,
     buttons: [{ id: "ok", label: "OK", primary: true }],
     cancelId: "ok",
   });
@@ -376,6 +388,7 @@ export function registerAppCommands(ui: UiApi): void {
     toggleSetting("view.statusBar", "Toggle Status Bar", "showStatusBar"),
     toggleSetting("view.menuBar", "Toggle Menu Bar", "showMenuBar"),
     toggleSetting("view.minimap", "Toggle Minimap", "minimap"),
+    toggleSetting("view.fileIcons", "Toggle File Icons", "fileIcons"),
     toggleSetting("view.wordWrap", "Toggle Word Wrap", "wordWrap", "Alt+Z"),
     toggleSetting("view.lineNumbers", "Toggle Line Numbers", "lineNumbers"),
     toggleSetting("view.indentGuides", "Toggle Indent Guides", "indentGuides"),
@@ -537,6 +550,7 @@ export const menuDefinitions: MenuDefinition[] = [
       { command: "view.sidebar", label: "Sidebar" },
       { command: "view.statusBar", label: "Status Bar" },
       { command: "view.minimap", label: "Minimap" },
+      { command: "view.fileIcons", label: "File Icons" },
       "separator",
       { command: "view.wordWrap", label: "Word Wrap" },
       { command: "view.lineNumbers", label: "Line Numbers" },

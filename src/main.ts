@@ -27,6 +27,8 @@ function applySettings(changed?: (keyof Settings)[]): void {
   app.classList.toggle("hide-sidebar", !s.showSidebar);
   app.classList.toggle("hide-statusbar", !s.showStatusBar);
   app.classList.toggle("hide-menubar", !s.showMenuBar);
+  // On the root element: pickers live outside #app.
+  root.classList.toggle("no-file-icons", !s.fileIcons);
   applyTheme(s.theme);
   workspace.reconfigureAll(!!changed?.some((key) => INDENT_KEYS.includes(key)));
   workspace.syncSettingsDoc();

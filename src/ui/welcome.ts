@@ -4,6 +4,7 @@ import { commandKey, getCommand, keyLabel, runCommand } from "../core/commands";
 import { settings } from "../core/settings";
 import { basename, dirname, h } from "../core/util";
 import { workspace } from "../core/workspace";
+import { fileIcon } from "./fileIcons";
 
 const ACTIONS = ["file.new", "file.open", "file.openFolder", "go.file", "view.palette", "find.inFiles"];
 
@@ -43,6 +44,7 @@ export function createWelcome(): HTMLElement {
         h(
           "button",
           { class: "welcome-file", type: "button", title: path, onClick: () => workspace.openPath(path) },
+          fileIcon(basename(path)),
           h("span", { class: "welcome-file-name" }, basename(path)),
           h("span", { class: "welcome-file-dir" }, dirname(path)),
         ),

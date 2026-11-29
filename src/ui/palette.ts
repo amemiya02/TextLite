@@ -44,6 +44,7 @@ function fileItem(path: string, display: string, positions?: number[]): PickItem
     description: display.slice(0, Math.max(0, slash - 1)),
     positions: positions?.filter((p) => p >= slash).map((p) => p - slash),
     descriptionPositions: positions?.filter((p) => p < slash - 1),
+    kind: "file",
     data: { path } satisfies FileTarget,
   };
 }
@@ -215,12 +216,14 @@ export function openRecent(): void {
       label: basename(path),
       description: dirname(path),
       hint: "folder",
+      kind: "folder",
       data: { folder: path },
     })),
     ...workspace.recentFiles.map<PickItem>((path) => ({
       label: basename(path),
       description: dirname(path),
       hint: "file",
+      kind: "file",
       data: { file: path },
     })),
   ];

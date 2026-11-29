@@ -107,6 +107,9 @@ Notes for macOS:
 - **Command palette** (`Ctrl+Shift+P`) for every action.
 - Folder explorer with create, rename and delete (to the trash). The sidebar collapses to a slim
   icon rail with one click or `Ctrl+B`.
+- File-type icons in the explorer, tabs, Go to File and search results, for about 790 file
+  extensions and 920 well-known file names. **View > File Icons** or `"fileIcons": false` hides
+  them.
 - Tabs with drag reordering, and reopen closed tab.
 - Fourteen colour themes: TextLite Dark and Light, Monokai, Nord, Dracula, One Dark, Tokyo Night,
   Catppuccin Mocha and Latte, Gruvbox Dark, GitHub Dark and Light, Solarized Light and Rosé Pine
@@ -216,6 +219,9 @@ development machine.
 `npm run dev` serves the UI alone in a browser with an in-memory file system, which is handy for
 working on the interface.
 
+`npm run icons` rebuilds `src/ui/fileIcons.data.ts`; the list of icons to include is at the top of
+`scripts/gen-file-icons.mjs`.
+
 ## Project layout
 
 ```
@@ -225,7 +231,7 @@ src/                 UI (TypeScript, no framework)
   editor/            CodeMirror setup, find bar, bookmarks, symbols, language detection,
                      text commands
   ui/                tabs, explorer, search view, palette, menus, dialogs, status bar,
-                     keyboard-shortcut editor
+                     keyboard-shortcut editor, file-type icons
   styles/            app chrome and colour themes (CSS variables)
 src-tauri/src/       Rust backend
   main.rs            file I/O, atomic writes, state store, single instance, launch arguments
@@ -258,7 +264,9 @@ TextLite stands on [Tauri](https://tauri.app), [CodeMirror](https://codemirror.n
 [encoding_rs](https://github.com/hsivonen/encoding_rs) and
 [chardetng](https://github.com/hsivonen/chardetng) for encodings, and the
 [ignore](https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore) and
-[regex](https://github.com/rust-lang/regex) crates for search.
+[regex](https://github.com/rust-lang/regex) crates for search. The file-type icons come from
+[Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT); see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 

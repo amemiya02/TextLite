@@ -4,6 +4,15 @@ All notable changes to TextLite are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-11-29
+
+### Added
+
+- **File-type icons** in the explorer, tabs, Go to File, Open Recent, search results and the
+  welcome screen, for about 790 file extensions and 920 well-known file names. The icons are from
+  Material Icon Theme, whose licence is shown from **Help > About TextLite > Third-Party
+  Notices**. **View > File Icons** or the `fileIcons` setting hides them.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added
@@ -79,6 +88,7 @@ First public release.
 - Single-instance behaviour and file associations for common text formats.
 - Windows x64 installers (NSIS setup program and MSI).
 
+[0.2.1]: https://github.com/amemiya02/TextLite/releases/tag/v0.2.1
 [0.2.0]: https://github.com/amemiya02/TextLite/releases/tag/v0.2.0
 [0.1.2]: https://github.com/amemiya02/TextLite/releases/tag/v0.1.2
 [0.1.1]: https://github.com/amemiya02/TextLite/releases/tag/v0.1.1

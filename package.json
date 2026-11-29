@@ -1,7 +1,7 @@
 {
   "name": "textlite",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "TextLite - a light-weight, fast, cross-platform text editor",
   "license": "MIT",
   "type": "module",
@@ -10,6 +10,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
+    "icons": "node scripts/gen-file-icons.mjs",
     "tauri": "tauri",
     "app:dev": "tauri dev",
     "app:build": "tauri build",
@@ -35,6 +36,7 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",
+    "material-icon-theme": "^5.40.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
   }
