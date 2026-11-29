@@ -40,6 +40,9 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "macOS": {
+      "signingIdentity": "-"
+    },
     "fileAssociations": [
       {
         "ext": ["txt", "log", "md", "ini", "cfg", "conf", "json", "xml", "yaml", "yml", "toml", "csv"],

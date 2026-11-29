@@ -1,0 +1,78 @@
+name: macOS build
+
+# Builds the universal (Apple Silicon + Intel) macOS app and disk image.
+# Run it from the Actions tab; give a release tag to attach the .dmg to that release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach the installer to (leave empty to only build)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install Rust targets
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the interface
+        run: npm run build
+
+      - name: Unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build universal app and disk image
+        run: npx tauri build --target universal-apple-darwin
+
+      - name: Check that the app starts
+        run: |
+          app="src-tauri/target/universal-apple-darwin/release/bundle/macos/TextLite.app"
+          bin="$app/Contents/MacOS/$(ls "$app/Contents/MacOS" | head -1)"
+          lipo -archs "$bin"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          open "$app"
+          sleep 20
+          pgrep -f "$app/Contents/MacOS/" || { echo "TextLite is not running"; exit 1; }
+          screencapture -x started.png || true
+          pkill -f "$app/Contents/MacOS/" || true
+          ls -la src-tauri/target/universal-apple-darwin/release/bundle/dmg/
+          shasum -a 256 src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: textlite-macos
+          path: |
+            src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            started.png
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg --clobber
