@@ -1,9 +1,14 @@
-//! Encoding detection, decoding and encoding of document text.
+//! Encoding detection, decoding, encoding and atomic writing of document text.
+
+use std::path::Path;
 
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8};
 
+use crate::atomic_write;
+
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 const SNIFF_LEN: usize = 8192;
+const EOL_SAMPLE_LEN: usize = 256 * 1024;
 
 pub struct Decoded {
     pub text: String,
@@ -15,8 +20,9 @@ pub struct Decoded {
     pub lossy: bool,
 }
 
-fn looks_binary(bytes: &[u8]) -> bool {
-    bytes[..bytes.len().min(SNIFF_LEN)].contains(&0)
+#[inline]
+pub fn looks_binary(bytes: &[u8]) -> bool {
+    memchr::memchr(0, &bytes[..bytes.len().min(SNIFF_LEN)]).is_some()
 }
 
 fn bom_len(bytes: &[u8], enc: &'static Encoding) -> usize {
@@ -43,20 +49,37 @@ fn decode_as(bytes: &[u8], enc: &'static Encoding, binary: bool) -> Decoded {
     }
 }
 
-/// BOM-less UTF-16 shows up as mostly-ASCII text with every other byte zero.
+/// BOM-less UTF-16 shows up as mostly-ASCII text with every other byte zero and
+/// printable/whitespace code units (rejecting raw binary u16 arrays of control codes).
 fn sniff_utf16(bytes: &[u8]) -> Option<&'static Encoding> {
     if bytes.len() < 4 || bytes.len() % 2 != 0 {
         return None;
     }
     let sample = &bytes[..bytes.len().min(4096) & !1];
     let pairs = sample.len() / 2;
-    let even_zero = sample.iter().step_by(2).filter(|&&b| b == 0).count();
-    let odd_zero = sample.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
+    let (mut even_zero, mut odd_zero, mut le_ctrl, mut be_ctrl) = (0usize, 0usize, 0usize, 0usize);
+    for chunk in sample.chunks_exact(2) {
+        let (a, b) = (chunk[0], chunk[1]);
+        if a == 0 {
+            even_zero += 1;
+        }
+        if b == 0 {
+            odd_zero += 1;
+        }
+        let le = u16::from_le_bytes([a, b]);
+        let be = u16::from_be_bytes([a, b]);
+        if le < 0x20 && !matches!(le, 0x09 | 0x0A | 0x0D) {
+            le_ctrl += 1;
+        }
+        if be < 0x20 && !matches!(be, 0x09 | 0x0A | 0x0D) {
+            be_ctrl += 1;
+        }
+    }
     let many = pairs * 2 / 5;
     let few = pairs / 20;
-    if odd_zero > many && even_zero <= few {
+    if odd_zero > many && even_zero <= few && le_ctrl <= few {
         Some(UTF_16LE)
-    } else if even_zero > many && odd_zero <= few {
+    } else if even_zero > many && odd_zero <= few && be_ctrl <= few {
         Some(UTF_16BE)
     } else {
         None
@@ -64,7 +87,8 @@ fn sniff_utf16(bytes: &[u8]) -> Option<&'static Encoding> {
 }
 
 /// Decodes file bytes to a String. With `forced` the given encoding label is
-/// used as-is; otherwise: BOM, then strict UTF-8, then statistical detection.
+/// used as-is; otherwise: BOM, then BOM-less UTF-16 sniff, then strict UTF-8,
+/// then statistical detection.
 pub fn decode(bytes: Vec<u8>, forced: Option<&str>) -> Result<Decoded, String> {
     if let Some(label) = forced {
         let enc = Encoding::for_label(label.as_bytes())
@@ -73,22 +97,22 @@ pub fn decode(bytes: Vec<u8>, forced: Option<&str>) -> Result<Decoded, String> {
     }
 
     if bytes.starts_with(UTF8_BOM) {
-        return Ok(decode_as(&bytes, UTF_8, false));
+        let binary = looks_binary(&bytes[3..]);
+        return Ok(decode_as(&bytes, UTF_8, binary));
     }
-    if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() % 2 == 0 {
-        return Ok(decode_as(&bytes, UTF_16LE, false));
-    }
-    if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() % 2 == 0 {
-        return Ok(decode_as(&bytes, UTF_16BE, false));
+    if bytes.len() % 2 == 0 {
+        if bytes.starts_with(&[0xFF, 0xFE]) {
+            return Ok(decode_as(&bytes, UTF_16LE, false));
+        }
+        if bytes.starts_with(&[0xFE, 0xFF]) {
+            return Ok(decode_as(&bytes, UTF_16BE, false));
+        }
+        if let Some(enc) = sniff_utf16(&bytes) {
+            return Ok(decode_as(&bytes, enc, false));
+        }
     }
 
-    // Must come before the UTF-8 check: BOM-less UTF-16 of ASCII text is also
-    // valid UTF-8 (full of NULs).
-    if let Some(enc) = sniff_utf16(&bytes) {
-        return Ok(decode_as(&bytes, enc, false));
-    }
-
-    // The common case: valid UTF-8 is adopted without copying.
+    // Fast path: valid UTF-8 is adopted without copying.
     let bytes = match String::from_utf8(bytes) {
         Ok(text) => {
             let binary = looks_binary(text.as_bytes());
@@ -112,16 +136,21 @@ pub fn decode(bytes: Vec<u8>, forced: Option<&str>) -> Result<Decoded, String> {
 }
 
 /// "crlf", "lf", or "" when the text has no line breaks to judge by.
+/// Uses SIMD `memchr` and never splits a `\r\n` across the sample boundary.
 pub fn detect_eol(text: &str) -> &'static str {
-    let sample = &text.as_bytes()[..text.len().min(256 * 1024)];
+    let bytes = text.as_bytes();
+    let mut end = bytes.len().min(EOL_SAMPLE_LEN);
+    // Do not cut between `\r` and `\n` at the sample boundary.
+    if end > 0 && end < bytes.len() && bytes[end - 1] == b'\r' && bytes[end] == b'\n' {
+        end += 1;
+    }
+    let sample = &bytes[..end];
     let (mut crlf, mut lf) = (0usize, 0usize);
-    for (i, &b) in sample.iter().enumerate() {
-        if b == b'\n' {
-            if i > 0 && sample[i - 1] == b'\r' {
-                crlf += 1;
-            } else {
-                lf += 1;
-            }
+    for pos in memchr::memchr_iter(b'\n', sample) {
+        if pos > 0 && sample[pos - 1] == b'\r' {
+            crlf += 1;
+        } else {
+            lf += 1;
         }
     }
     match (crlf, lf) {
@@ -132,22 +161,21 @@ pub fn detect_eol(text: &str) -> &'static str {
 }
 
 pub enum Encoded {
-    /// The UTF-8 input can be written as-is, after this (possibly empty) BOM.
     Utf8 { bom: &'static [u8] },
     Other(Vec<u8>),
 }
 
-/// Converts UTF-8 document text into the target encoding. Refuses to save if
-/// characters would be lost, rather than silently corrupting the file.
+/// Converts UTF-8 document text into the target encoding. Validates UTF-8 even
+/// for UTF-8 targets and refuses to save if characters would be lost.
 pub fn encode(utf8: &[u8], label: &str, bom: bool) -> Result<Encoded, String> {
     let enc = Encoding::for_label(label.as_bytes())
         .ok_or_else(|| format!("Unknown encoding: {label}"))?;
+    let text = std::str::from_utf8(utf8).map_err(|_| "The document is not valid UTF-8.")?;
     if enc == UTF_8 {
         return Ok(Encoded::Utf8 {
             bom: if bom { UTF8_BOM } else { &[] },
         });
     }
-    let text = std::str::from_utf8(utf8).map_err(|_| "The document is not valid UTF-8.")?;
     if enc == UTF_16LE || enc == UTF_16BE {
         let le = enc == UTF_16LE;
         let mut out = Vec::with_capacity(text.len() * 2 + 2);
@@ -155,11 +183,7 @@ pub fn encode(utf8: &[u8], label: &str, bom: bool) -> Result<Encoded, String> {
             out.extend_from_slice(if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] });
         }
         for unit in text.encode_utf16() {
-            out.extend_from_slice(&if le {
-                unit.to_le_bytes()
-            } else {
-                unit.to_be_bytes()
-            });
+            out.extend_from_slice(&if le { unit.to_le_bytes() } else { unit.to_be_bytes() });
         }
         return Ok(Encoded::Other(out));
     }
@@ -173,23 +197,99 @@ pub fn encode(utf8: &[u8], label: &str, bom: bool) -> Result<Encoded, String> {
     Ok(Encoded::Other(bytes.into_owned()))
 }
 
+/// Encodes `utf8` and writes it atomically to `path`.
+pub fn write_encoded(path: &Path, utf8: &[u8], label: &str, bom: bool) -> Result<(), String> {
+    match encode(utf8, label, bom)? {
+        Encoded::Utf8 { bom } => atomic_write(path, &[bom, utf8]),
+        Encoded::Other(bytes) => atomic_write(path, &[&bytes]),
+    }
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0
+        }
+        fn gen_range(&mut self, max: usize) -> usize {
+            (self.next() as usize) % max
+        }
+    }
+
+    fn rand_unicode(rng: &mut Rng, max_len: usize) -> String {
+        const POOL: &[char] = &[
+            'a', 'Z', '0', ' ', '\t', '\n', '\r', 'é', 'ö', 'İ', '中', '文', '日', '😀', '🦀', '☃',
+        ];
+        let len = rng.gen_range(max_len + 1);
+        (0..len).map(|_| POOL[rng.gen_range(POOL.len())]).collect()
+    }
+
     #[test]
     fn utf8_roundtrip_and_bom() {
         let d = decode("héllo\r\nwörld\r\n".as_bytes().to_vec(), None).unwrap();
-        assert_eq!(d.encoding, "UTF-8");
-        assert!(!d.bom && !d.binary && !d.lossy);
+        assert_eq!((d.encoding, d.bom, d.binary, d.lossy), ("UTF-8", false, false, false));
         assert_eq!(detect_eol(&d.text), "crlf");
 
         let mut with_bom = UTF8_BOM.to_vec();
         with_bom.extend_from_slice(b"abc\n");
         let d = decode(with_bom, None).unwrap();
-        assert!(d.bom);
-        assert_eq!(d.text, "abc\n");
+        assert!(d.bom && !d.binary && d.text == "abc\n");
         assert_eq!(detect_eol(&d.text), "lf");
+    }
+
+    #[test]
+    fn property_utf8_and_utf16_roundtrip() {
+        let mut rng = Rng(0x5EED_1234);
+        for _ in 0..200 {
+            let s = rand_unicode(&mut rng, 120);
+            for (enc, bom) in [
+                ("UTF-8", false),
+                ("UTF-8", true),
+                ("UTF-16LE", true),
+                ("UTF-16BE", true),
+            ] {
+                let raw = match encode(s.as_bytes(), enc, bom).unwrap() {
+                    Encoded::Utf8 { bom: b } => [b, s.as_bytes()].concat(),
+                    Encoded::Other(v) => v,
+                };
+                let dec = decode(raw, None).unwrap();
+                assert_eq!(dec.text, s, "roundtrip failed for {enc} bom={bom}");
+                assert_eq!(dec.encoding, enc);
+                assert_eq!(dec.bom, bom);
+                assert!(!dec.lossy);
+            }
+        }
+    }
+
+    #[test]
+    fn counterexample_fixes_eol_boundary_invalid_utf8_and_binary_sniffing() {
+        // Counterexample #2: CRLF crossing 256KB boundary
+        let mut big = "a".repeat(EOL_SAMPLE_LEN - 1);
+        big.push_str("\r\n");
+        for _ in 0..50 {
+            big.push_str("line\r\n");
+        }
+        assert_eq!(detect_eol(&big), "crlf");
+
+        // Counterexample #3: invalid UTF-8 rejected even when target is UTF-8
+        assert!(encode(&[0xFF, 0xFE, 0x80], "UTF-8", false).is_err());
+
+        // Counterexample #4a: UTF-8 BOM followed by NULs is flagged binary
+        let bom_bin = vec![0xEF, 0xBB, 0xBF, 0, 0, 0, 1, 2, 3];
+        assert!(decode(bom_bin, None).unwrap().binary);
+
+        // Counterexample #4b: binary u16 array is NOT misidentified as UTF-16 text
+        let mut u16_bin = Vec::new();
+        for v in 1u16..500u16 {
+            u16_bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let d = decode(u16_bin, None).unwrap();
+        assert!(d.binary, "expected binary=true, got enc={} binary={}", d.encoding, d.binary);
     }
 
     #[test]
@@ -202,11 +302,6 @@ mod tests {
 
         let d = decode(le[2..].to_vec(), None).unwrap();
         assert_eq!((d.encoding, d.bom, d.text.as_str()), ("UTF-16LE", false, text));
-
-        match encode(text.as_bytes(), "utf-16le", true).unwrap() {
-            Encoded::Other(bytes) => assert_eq!(bytes, le),
-            _ => panic!("expected re-encoded bytes"),
-        }
     }
 
     #[test]
@@ -214,8 +309,7 @@ mod tests {
         let original = "这是一个用于测试编码检测的中文文本文件。内容需要足够长才能可靠地判断。";
         let (gbk, _, _) = encoding_rs::GBK.encode(original);
         let d = decode(gbk.to_vec(), None).unwrap();
-        assert_eq!(d.encoding, "GBK");
-        assert_eq!(d.text, original);
+        assert_eq!((d.encoding, d.text.as_str()), ("GBK", original));
         match encode(d.text.as_bytes(), d.encoding, false).unwrap() {
             Encoded::Other(bytes) => assert_eq!(bytes, gbk.to_vec()),
             _ => panic!("expected re-encoded bytes"),
@@ -223,13 +317,9 @@ mod tests {
     }
 
     #[test]
-    fn refuses_lossy_save() {
+    fn refuses_lossy_save_and_flags_binary() {
         assert!(encode("snowman ☃".as_bytes(), "windows-1252", false).is_err());
         assert!(encode("plain".as_bytes(), "windows-1252", false).is_ok());
-    }
-
-    #[test]
-    fn flags_binary() {
         let d = decode(vec![0x89, b'P', b'N', b'G', 0, 0, 0, 1, 0xFF, 0xD8, 3], None).unwrap();
         assert!(d.binary);
     }

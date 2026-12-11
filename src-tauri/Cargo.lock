@@ -4635,11 +4635,12 @@ dependencies = [
 
 [[package]]
 name = "textlite"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chardetng",
  "encoding_rs",
  "ignore",
+ "memchr",
  "regex",
  "serde",
  "serde_json",

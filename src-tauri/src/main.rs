@@ -66,7 +66,7 @@ struct FileMeta {
 }
 
 /// Returns `[u32 LE header length][JSON FileMeta][UTF-8 text]` as a raw payload,
-/// which avoids JSON-escaping the whole document.
+/// avoiding JSON-escaping the whole document.
 #[tauri::command]
 async fn read_file(path: String, encoding: Option<String>) -> CmdResult<Response> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -116,10 +116,7 @@ struct FileStat {
 
 fn stat(path: &Path) -> Option<FileStat> {
     let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    Some(FileStat {
+    meta.is_file().then(|| FileStat {
         mtime: mtime_ms(&meta),
         size: meta.len(),
         readonly: meta.permissions().readonly(),
@@ -146,18 +143,14 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// Writes atomically where possible: temp file in the same folder, then rename.
-/// A failed write never touches the existing file.
 pub fn atomic_write(path: &Path, chunks: &[&[u8]]) -> std::io::Result<()> {
-    // Resolve symlinks so we replace the real file, not the link.
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let existing = fs::metadata(&target).ok();
-    if let Some(meta) = &existing {
-        if meta.permissions().readonly() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "The file is read-only.",
-            ));
-        }
+    if existing.as_ref().is_some_and(|m| m.permissions().readonly()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "The file is read-only.",
+        ));
     }
     let write_all = |file: &mut fs::File| -> std::io::Result<()> {
         for chunk in chunks {
@@ -171,7 +164,6 @@ pub fn atomic_write(path: &Path, chunks: &[&[u8]]) -> std::io::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
-    // Unique per call: concurrent writes to one target must not share a temp file.
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let tmp = dir.join(format!(
         ".{name}.{}-{}.tltmp",
@@ -181,12 +173,9 @@ pub fn atomic_write(path: &Path, chunks: &[&[u8]]) -> std::io::Result<()> {
 
     let mut file = match fs::File::create(&tmp) {
         Ok(file) => file,
-        // The folder does not allow new files, but the file itself may still
-        // be writable: this is the one case where writing in place is right.
         Err(_) => return write_all(&mut fs::File::create(&target)?),
     };
     if let Err(e) = write_all(&mut file) {
-        // Out of space or similar. The original is untouched; keep it that way.
         drop(file);
         let _ = fs::remove_file(&tmp);
         return Err(e);
@@ -198,9 +187,6 @@ pub fn atomic_write(path: &Path, chunks: &[&[u8]]) -> std::io::Result<()> {
     if fs::rename(&tmp, &target).is_ok() {
         return Ok(());
     }
-    // The target could not be replaced (typically another program holds it
-    // open). The new content is safely in the temp file, so try in place, and
-    // if that fails too, leave the temp file behind rather than lose it.
     match fs::File::create(&target).and_then(|mut f| write_all(&mut f)) {
         Ok(()) => {
             let _ = fs::remove_file(&tmp);
@@ -213,36 +199,29 @@ pub fn atomic_write(path: &Path, chunks: &[&[u8]]) -> std::io::Result<()> {
     }
 }
 
-/// Saves a document. The UTF-8 text is the raw request body; metadata travels
-/// in headers so large documents are never JSON-encoded.
+/// Saves a document. UTF-8 text is the raw request body; metadata travels in headers.
 #[tauri::command(async)]
 fn write_file(request: Request<'_>) -> CmdResult<FileStat> {
-    let header = |name: &str| -> Option<String> {
+    let header = |name: &str| {
         request
             .headers()
             .get(name)
             .and_then(|v| v.to_str().ok())
             .map(percent_decode)
     };
-    let path = header("x-path").ok_or("Missing file path.")?;
+    let path = PathBuf::from(header("x-path").ok_or("Missing file path.")?);
     let encoding = header("x-encoding").unwrap_or_else(|| "UTF-8".into());
     let bom = header("x-bom").as_deref() == Some("1");
-    let body: &[u8] = match request.body() {
-        InvokeBody::Raw(bytes) => bytes,
-        InvokeBody::Json(_) => return Err("Expected a raw request body.".into()),
+    let InvokeBody::Raw(body) = request.body() else {
+        return Err("Expected a raw request body.".into());
     };
-
-    let path = PathBuf::from(path);
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             fs::create_dir_all(parent).map_err(err)?;
         }
     }
-    match text::encode(body, &encoding, bom)? {
-        text::Encoded::Utf8 { bom } => atomic_write(&path, &[bom, body]),
-        text::Encoded::Other(bytes) => atomic_write(&path, &[&bytes]),
-    }
-    .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+    text::write_encoded(&path, body, &encoding, bom)
+        .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
     stat(&path).ok_or_else(|| "The file was saved but could not be read back.".to_string())
 }
 
@@ -263,6 +242,18 @@ struct DirEntry {
     is_dir: bool,
 }
 
+fn cmp_case_insensitive(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        a.bytes()
+            .map(|c| c.to_ascii_lowercase())
+            .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+    } else {
+        a.to_lowercase().cmp(&b.to_lowercase())
+    }
+}
+
+/// Reads directory entries using `file_type()` directly (only calling `fs::metadata`
+/// on symlinks to avoid an extra NTFS syscall per file) and zero-alloc ASCII sorting.
 #[tauri::command(async)]
 fn read_dir(path: String) -> CmdResult<Vec<DirEntry>> {
     let mut entries: Vec<DirEntry> = fs::read_dir(&path)
@@ -270,8 +261,11 @@ fn read_dir(path: String) -> CmdResult<Vec<DirEntry>> {
         .filter_map(|e| e.ok())
         .map(|e| {
             let p = e.path();
-            // Follow symlinks so linked folders can be expanded.
-            let is_dir = fs::metadata(&p).map(|m| m.is_dir()).unwrap_or(false);
+            let is_dir = match e.file_type() {
+                Ok(ft) if ft.is_symlink() => fs::metadata(&p).map(|m| m.is_dir()).unwrap_or(false),
+                Ok(ft) => ft.is_dir(),
+                Err(_) => false,
+            };
             DirEntry {
                 name: e.file_name().to_string_lossy().into_owned(),
                 path: p.to_string_lossy().into_owned(),
@@ -279,11 +273,7 @@ fn read_dir(path: String) -> CmdResult<Vec<DirEntry>> {
             }
         })
         .collect();
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| cmp_case_insensitive(&a.name, &b.name)));
     Ok(entries)
 }
 
@@ -300,7 +290,7 @@ fn path_info(path: String) -> PathInfo {
     let meta = fs::metadata(&path).ok();
     PathInfo {
         exists: meta.is_some(),
-        is_dir: meta.map(|m| m.is_dir()).unwrap_or(false),
+        is_dir: meta.is_some_and(|m| m.is_dir()),
         path,
     }
 }
@@ -330,8 +320,6 @@ fn create_dir(path: String) -> CmdResult<()> {
 #[tauri::command(async)]
 fn rename_path(from: String, to: String) -> CmdResult<()> {
     if Path::new(&to).exists() {
-        // Only a change of letter case on a case-insensitive file system may
-        // "collide" with itself; anything else would overwrite another file.
         let same_file = matches!(
             (fs::canonicalize(&from), fs::canonicalize(&to)),
             (Ok(a), Ok(b)) if a == b
@@ -343,7 +331,6 @@ fn rename_path(from: String, to: String) -> CmdResult<()> {
     fs::rename(&from, &to).map_err(|e| format!("Could not rename: {e}"))
 }
 
-/// Moves a file or folder to the system trash / recycle bin.
 #[tauri::command(async)]
 fn trash_path(path: String) -> CmdResult<()> {
     trash::delete(&path).map_err(|e| format!("Could not move to trash: {e}"))
@@ -353,25 +340,42 @@ fn trash_path(path: String) -> CmdResult<()> {
 // Small key/value store (settings, session, unsaved-buffer backups)
 // ---------------------------------------------------------------------------
 
-fn state_file(app: &AppHandle, key: &str) -> CmdResult<PathBuf> {
-    let valid = !key.is_empty()
-        && key.len() <= 96
-        && !key.starts_with('.')
-        && key
+const WINDOWS_RESERVED: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+fn is_valid_state_key(key: &str) -> bool {
+    if key.is_empty()
+        || key.len() > 96
+        || key.starts_with('.')
+        || key.ends_with('.')
+        || !key
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    if !valid {
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return false;
+    }
+    let stem = key.split('.').next().unwrap_or(key);
+    !WINDOWS_RESERVED.iter().any(|r| stem.eq_ignore_ascii_case(r))
+}
+
+fn state_dir(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(app.path().app_config_dir().map_err(err)?.join("state"))
+}
+
+fn state_file(app: &AppHandle, key: &str) -> CmdResult<PathBuf> {
+    if !is_valid_state_key(key) {
         return Err(format!("Invalid state key: {key}"));
     }
-    let dir = app.path().app_config_dir().map_err(err)?.join("state");
+    let dir = state_dir(app)?;
     fs::create_dir_all(&dir).map_err(err)?;
     Ok(dir.join(key))
 }
 
 #[tauri::command(async)]
 fn load_state(app: AppHandle, key: String) -> CmdResult<Option<String>> {
-    let file = state_file(&app, &key)?;
-    match fs::read(&file) {
+    match fs::read(state_file(&app, &key)?) {
         Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(err(e)),
@@ -380,14 +384,12 @@ fn load_state(app: AppHandle, key: String) -> CmdResult<Option<String>> {
 
 #[tauri::command(async)]
 fn save_state(app: AppHandle, key: String, value: String) -> CmdResult<()> {
-    let file = state_file(&app, &key)?;
-    atomic_write(&file, &[value.as_bytes()]).map_err(err)
+    atomic_write(&state_file(&app, &key)?, &[value.as_bytes()]).map_err(err)
 }
 
 #[tauri::command(async)]
 fn delete_state(app: AppHandle, key: String) -> CmdResult<()> {
-    let file = state_file(&app, &key)?;
-    match fs::remove_file(&file) {
+    match fs::remove_file(state_file(&app, &key)?) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(err(e)),
@@ -396,8 +398,7 @@ fn delete_state(app: AppHandle, key: String) -> CmdResult<()> {
 
 #[tauri::command(async)]
 fn list_state(app: AppHandle, prefix: String) -> CmdResult<Vec<String>> {
-    let dir = app.path().app_config_dir().map_err(err)?.join("state");
-    let Ok(read) = fs::read_dir(dir) else {
+    let Ok(read) = fs::read_dir(state_dir(&app)?) else {
         return Ok(vec![]);
     };
     Ok(read
@@ -416,8 +417,9 @@ fn resolve_args<I: IntoIterator<Item = String>>(args: I, cwd: &Path) -> Vec<Stri
         .filter(|a| !a.is_empty() && !a.starts_with('-'))
         .map(|a| {
             let p = PathBuf::from(&a);
-            let abs = if p.is_absolute() { p } else { cwd.join(p) };
-            abs.to_string_lossy().into_owned()
+            (if p.is_absolute() { p } else { cwd.join(p) })
+                .to_string_lossy()
+                .into_owned()
         })
         .collect()
 }
@@ -434,7 +436,6 @@ fn deliver_paths(app: &AppHandle, paths: Vec<String>) {
     }
 }
 
-/// Called once by the UI when it can accept files; returns what queued up so far.
 #[tauri::command]
 fn take_pending_paths(state: State<'_, AppState>) -> Vec<String> {
     state.frontend_ready.store(true, Ordering::SeqCst);
@@ -457,7 +458,6 @@ struct AppInfo {
 #[tauri::command]
 fn app_info(app: tauri::AppHandle) -> AppInfo {
     AppInfo {
-        // The version from tauri.conf.json: the one the updater compares against.
         version: app.package_info().version.to_string(),
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
@@ -465,14 +465,12 @@ fn app_info(app: tauri::AppHandle) -> AppInfo {
     }
 }
 
-/// Writes the window's size and position now. An update ends the process
-/// without the usual close events, which is when this is normally saved.
 #[tauri::command]
 fn save_window_state(_app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         use tauri_plugin_window_state::{AppHandleExt, StateFlags};
-        _app.save_window_state(StateFlags::all()).map_err(|e| e.to_string())?;
+        _app.save_window_state(StateFlags::all()).map_err(err)?;
     }
     Ok(())
 }
@@ -482,12 +480,9 @@ fn main() {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        // Must be registered first: a second launch hands its files to the
-        // running instance and exits.
         builder = builder
             .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-                let paths = resolve_args(argv.into_iter().skip(1), Path::new(&cwd));
-                deliver_paths(app, paths);
+                deliver_paths(app, resolve_args(argv.into_iter().skip(1), Path::new(&cwd)));
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.unminimize();
                     let _ = window.set_focus();
@@ -505,8 +500,7 @@ fn main() {
         .manage(AppState::default())
         .setup(|app| {
             let cwd = std::env::current_dir().unwrap_or_default();
-            let paths = resolve_args(std::env::args().skip(1), &cwd);
-            deliver_paths(app.handle(), paths);
+            deliver_paths(app.handle(), resolve_args(std::env::args().skip(1), &cwd));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -535,7 +529,6 @@ fn main() {
         .expect("error while building TextLite");
 
     app.run(|_app, _event| {
-        // macOS delivers "open with" requests as events instead of arguments.
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         if let tauri::RunEvent::Opened { urls } = &_event {
             let paths = urls
@@ -546,4 +539,35 @@ fn main() {
             deliver_paths(_app, paths);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counterexample_fix_state_key_rejects_traversal_and_windows_reserved_names() {
+        for bad in [
+            "", ".", "..", "../evil", "a/b", "a\\b", ".hidden", "foo.",
+            "CON", "con", "PRN", "AUX", "NUL", "nul.json", "COM1", "com9.txt", "LPT1",
+        ] {
+            assert!(!is_valid_state_key(bad), "expected {bad:?} to be rejected");
+        }
+        for good in ["settings.json", "session.json", "backup-abc123-0", "console.json", "null.json"] {
+            assert!(is_valid_state_key(good), "expected {good:?} to be accepted");
+        }
+    }
+
+    #[test]
+    fn case_insensitive_cmp_matches_to_lowercase() {
+        for (a, b) in [
+            ("Alpha.ts", "alpha.ts"),
+            ("README.md", "package.json"),
+            ("Zebra", "apple"),
+            ("a_1", "A_2"),
+            ("Éclair", "éclair"),
+        ] {
+            assert_eq!(cmp_case_insensitive(a, b), a.to_lowercase().cmp(&b.to_lowercase()));
+        }
+    }
 }
