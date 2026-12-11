@@ -4,6 +4,55 @@ All notable changes to TextLite are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-12
+
+### Added
+
+- **Optimal Smith-Waterman fuzzy alignment** for Go to File, Command Palette and pickers: prefers
+  consecutive word-boundary runs over scattered matches while staying sub-3 ms on 100k paths via
+  bitmask prefiltering, bounded Top-K heap and prefix narrowing.
+- **Automated property-based test suite** (`npm test` with Vitest + `fast-check`, plus expanded
+  Rust property tests in `cargo test`) covering historical regressions, encodings, bookmarks,
+  find/replace, symbol parsing, keybindings and workspace persistence.
+
+### Changed
+
+- **Performance overhaul across editor and native backend**:
+  - Large-file find count updates on cursor movement cached with binary search (>100x faster
+    scanning and instant cursor tracking); bookmark mapping over multi-range edits reduced from
+    `O(B×C)` to `O(B+C)`; symbol outline cached per document with binary-search lookup.
+  - Native Windows folder listing (`read_dir`) avoids redundant per-entry `metadata` syscalls
+    (~69x faster); file search and Replace in Files use `memchr`/`memmem` SIMD scanning, parallel
+    directory traversal and single-handle `File::open` metadata checks.
+  - File-type icon SVGs (~123 kB) are now lazy-loaded in a separate async chunk, cutting the
+    initial main JavaScript bundle by ~18%.
+- **Refined UI/UX craft and 60fps interaction polish**:
+  - Sculpted active tabs with top accent indicator, unified `<kbd>` shortcut keycaps, tabular
+    numeric counters, subtle elevation surfaces and `color-mix()` derived theme tokens across all
+    14 themes.
+  - Native top-layer `<dialog>` modals with `closedby="any"` light-dismiss and `@starting-style`
+    transitions, CSS layout/paint containment, `content-visibility: auto` on search result groups,
+    delegated list/menu event handling and instant switching between open menubar dropdowns.
+
+### Fixed
+
+- Path prefix helpers (`relativeTo`, folder renames and explorer expansion state) and fuzzy
+  highlights now handle trailing slashes and length-changing Unicode case-folding (such as
+  Turkish `İ`) without corrupting paths or misaligning highlights.
+- Find in selection no longer double-counts matches when multiple selections sit on the same line.
+- Markdown symbol extraction handles horizontal rules (`---`) without swallowing subsequent
+  headings and respects CommonMark code-fence lengths (4+ backticks enclosing 3-backtick blocks).
+- Shortcut parsing now accepts `Ctrl++` and rejects out-of-range function keys (`F0`, `F99`);
+  settings sanitization strips prototype-pollution keys and never shares mutable defaults.
+- Length-changing Unicode case transforms (`İ`, `ß`) keep cursor positions valid; async save no
+  longer drops crash-recovery backups if edits occurred mid-save; pristine untitled tabs with
+  bookmarks are no longer overwritten on file open.
+- Native Rust backend fixes: regex search operates on UTF-8 strings (never splitting multi-byte
+  characters), parallel search strictly enforces `max_results`, `detect_eol` handles `\r\n` across
+  the 256 KB sample boundary, UTF-8 encoding rejects invalid byte sequences, binary sniffing
+  distinguishes UTF-8 BOM + NUL and numeric UTF-16 payloads, and state file keys reject Windows
+  reserved device names (`CON`, `NUL`, `COM1`, etc.).
+
 ## [0.2.1] - 2026-11-29
 
 ### Added
@@ -88,6 +137,7 @@ First public release.
 - Single-instance behaviour and file associations for common text formats.
 - Windows x64 installers (NSIS setup program and MSI).
 
+[0.3.0]: https://github.com/amemiya02/TextLite/releases/tag/v0.3.0
 [0.2.1]: https://github.com/amemiya02/TextLite/releases/tag/v0.2.1
 [0.2.0]: https://github.com/amemiya02/TextLite/releases/tag/v0.2.0
 [0.1.2]: https://github.com/amemiya02/TextLite/releases/tag/v0.1.2
