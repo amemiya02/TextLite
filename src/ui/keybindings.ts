@@ -1,12 +1,12 @@
-// "Keyboard Shortcuts": pick a command, press the new key combination.
-// The result is stored in the `keybindings` setting.
+// "Keyboard Shortcuts": pick a command, record a new key combination.
 
 import {
-  FIND_BAR_KEYS,
   allCommands,
   commandForKey,
+  commandFullTitle,
   commandKey,
   eventKey,
+  FIND_BAR_KEYS,
   getCommand,
   hasKeyOverride,
   keyLabel,
@@ -21,18 +21,11 @@ import { filterItems, openQuickPick, type PickItem } from "./quickpick";
 
 type Choice = { action: "save"; key: string } | { action: "remove" } | { action: "reset" } | null;
 
-const fullTitle = (command: Command) => (command.category ? `${command.category}: ${command.title}` : command.title);
-
-/** Asks for a new shortcut for `command`. */
 function captureKey(command: Command): Promise<Choice> {
   return runModal<Choice>((dialog, close) => {
     let key: string | null = null;
     const current = commandKey(command);
-    const box = h(
-      "div",
-      { class: "key-capture", tabindex: "0", role: "textbox", "aria-label": "Press the new key combination" },
-      "Press the new key combination",
-    );
+    const box = h("div", { class: "key-capture", tabindex: "0", role: "textbox", "aria-label": "Press the new key combination" }, "Press the new key combination");
     const note = h("p", { class: "modal-detail key-capture-note", role: "status" });
     const save = h("button", { class: "button primary", type: "button", disabled: true, onClick: () => key && close({ action: "save", key }) }, "Save");
 
@@ -46,20 +39,19 @@ function captureKey(command: Command): Promise<Choice> {
         note.textContent = problem;
         return;
       }
-      const messages: string[] = [];
+      const msgs: string[] = [];
       if (next) {
         const taken = commandForKey(next);
-        if (taken && taken !== command) messages.push(`Now used by “${fullTitle(taken)}”; saving moves it here.`);
+        if (taken && taken !== command) msgs.push(`Now used by “${commandFullTitle(taken)}”; saving moves it here.`);
         const builtIn = allCommands().find((c) => c !== command && c.keyHint === next && commandKey(c) === next);
-        if (builtIn) messages.push(`This is the editor's own key for “${fullTitle(builtIn)}”; saving replaces it.`);
-        if (FIND_BAR_KEYS.has(next)) messages.push("The find bar uses this key; saving takes it away there.");
+        if (builtIn) msgs.push(`This is the editor's own key for “${commandFullTitle(builtIn)}”; saving replaces it.`);
+        if (FIND_BAR_KEYS.has(next)) msgs.push("The find bar uses this key; saving takes it away there.");
       }
-      note.textContent = messages.join(" ");
+      note.textContent = msgs.join(" ");
     }
 
     box.addEventListener("keydown", (e) => {
       const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
-      // Escape cancels, Tab moves to the buttons, Enter confirms what is shown.
       if (plain && (e.key === "Escape" || e.key === "Tab")) return;
       e.preventDefault();
       e.stopPropagation();
@@ -74,23 +66,23 @@ function captureKey(command: Command): Promise<Choice> {
       else show(pressed);
     });
 
-    const buttons = [
-      h("button", { class: "button", type: "button", onClick: () => close(null) }, "Cancel"),
-      // Only a global shortcut can be removed; the editor's built-in keys stay.
-      current && commandForKey(current) === command
-        ? h("button", { class: "button", type: "button", onClick: () => close({ action: "remove" }) }, "Remove Shortcut")
-        : null,
-      hasKeyOverride(command.id)
-        ? h("button", { class: "button", type: "button", onClick: () => close({ action: "reset" }) }, "Reset to Default")
-        : null,
-      save,
-    ];
     dialog.append(
       h("h2", { class: "modal-title" }, "Change Keyboard Shortcut"),
-      h("p", { class: "modal-message" }, `${fullTitle(command)}${current ? `  (now ${keyLabel(current)})` : ""}`),
+      h("p", { class: "modal-message" }, `${commandFullTitle(command)}${current ? `  (now ${keyLabel(current)})` : ""}`),
       box,
       note,
-      h("div", { class: "modal-buttons" }, ...buttons),
+      h(
+        "div",
+        { class: "modal-buttons" },
+        h("button", { class: "button", type: "button", onClick: () => close(null) }, "Cancel"),
+        current && commandForKey(current) === command
+          ? h("button", { class: "button", type: "button", onClick: () => close({ action: "remove" }) }, "Remove Shortcut")
+          : null,
+        hasKeyOverride(command.id)
+          ? h("button", { class: "button", type: "button", onClick: () => close({ action: "reset" }) }, "Reset to Default")
+          : null,
+        save,
+      ),
     );
     queueMicrotask(() => box.focus());
   }, null);
@@ -99,36 +91,27 @@ function captureKey(command: Command): Promise<Choice> {
 function apply(command: Command, choice: Exclude<Choice, null>): void {
   const map = { ...settings.get("keybindings") };
   if (choice.action === "save") {
-    // The dialog said the key moves here, so a command that was given it loses it.
     const taken = commandForKey(choice.key);
     if (taken && taken !== command && hasKeyOverride(taken.id)) {
       if (taken.key || taken.altKeys?.length) map[taken.id] = "";
       else delete map[taken.id];
     }
-    // Back on its own default key, a command needs no entry.
     if (choice.key === command.key) delete map[command.id];
     else map[command.id] = keyText(choice.key);
   } else if (choice.action === "remove" && (command.key || command.altKeys?.length)) {
     map[command.id] = "";
   } else {
-    // "Reset", or "remove" on a command without a default global shortcut.
     delete map[command.id];
   }
   settings.set({ keybindings: map });
 }
 
-/** Opens the list of commands with their shortcuts; choosing one changes its shortcut. */
 export function openKeybindings(query = ""): void {
   const items = allCommands()
     .filter((c) => c.id !== "prefs.keybindings")
     .map<PickItem>((c) => {
       const key = commandKey(c);
-      return {
-        label: fullTitle(c),
-        description: hasKeyOverride(c.id) ? "changed" : undefined,
-        hint: key ? keyLabel(key) : "",
-        data: c.id,
-      };
+      return { label: commandFullTitle(c), description: hasKeyOverride(c.id) ? "changed" : undefined, hint: key ? keyLabel(key) : "", hintKbd: !!key, data: c.id };
     })
     .sort((a, b) => a.label.localeCompare(b.label));
   openQuickPick({
@@ -142,7 +125,6 @@ export function openKeybindings(query = ""): void {
       if (!command) return;
       void captureKey(command).then((choice) => {
         if (choice) apply(command, choice);
-        // Back to the list, so several shortcuts can be changed in one go.
         openKeybindings(q);
       });
     },

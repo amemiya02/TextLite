@@ -1,17 +1,11 @@
-// In-browser stand-in for the Rust backend, used by `npm run dev` without Tauri
-// and by UI tests. Files live in memory; settings and session in localStorage.
+// In-browser stand-in for the Rust backend, used by `npm run dev` and tests.
 
 import type { Backend, DirEntry, FileStat, SearchEvent, SearchMatch, SearchOptions } from "./backend";
 
 const ROOT = "/demo";
 const STATE_PREFIX = "textlite:";
 
-interface MemFile {
-  text: string;
-  mtime: number;
-}
-
-function seed(): Map<string, MemFile> {
+function seed(): Map<string, { text: string; mtime: number }> {
   const now = Date.now();
   const log = Array.from(
     { length: 20000 },
@@ -26,50 +20,44 @@ function seed(): Map<string, MemFile> {
       'import { greet } from "./greet";\n\ninterface User {\n  id: number;\n  name: string;\n}\n\nconst users: User[] = [\n  { id: 1, name: "Ada" },\n  { id: 2, name: "Linus" },\n];\n\nfor (const user of users) {\n  console.log(greet(user.name));\n}\n\n// TODO: load users from disk\nexport function total(values: number[]): number {\n  return values.reduce((sum, value) => sum + value, 0);\n}\n',
     "src/greet.ts": "export function greet(name: string): string {\n  return `Hello, ${name}!`;\n}\n",
     "src/app.py":
-      'import json\nfrom dataclasses import dataclass\n\n\n@dataclass\nclass Point:\n    x: float\n    y: float\n\n    def norm(self) -> float:\n        return (self.x ** 2 + self.y ** 2) ** 0.5\n\n\ndef load(path: str) -> list[Point]:\n    """Load points from a JSON file."""\n    with open(path) as f:\n        return [Point(**p) for p in json.load(f)]\n\n\nif __name__ == "__main__":\n    print(sum(p.norm() for p in load("points.json")))\n',
+      'import json\nfrom dataclasses import dataclass\n\n@dataclass\nclass Point:\n    x: float\n    y: float\n\n    def norm(self) -> float:\n        return (self.x ** 2 + self.y ** 2) ** 0.5\n\ndef load(path: str) -> list[Point]:\n    with open(path) as f:\n        return [Point(**p) for p in json.load(f)]\n',
     "src/server.rs":
       'use std::collections::HashMap;\n\n#[derive(Debug, Clone)]\npub struct Config {\n    pub port: u16,\n    pub routes: HashMap<String, String>,\n}\n\nimpl Config {\n    pub fn new(port: u16) -> Self {\n        Self { port, routes: HashMap::new() }\n    }\n}\n\nfn main() {\n    let config = Config::new(8080);\n    println!("listening on {}", config.port); // TODO: bind socket\n}\n',
-    "web/index.html":
-      '<!doctype html>\n<html lang="en">\n  <head>\n    <meta charset="utf-8" />\n    <title>Demo</title>\n    <link rel="stylesheet" href="styles.css" />\n  </head>\n  <body>\n    <main class="card">\n      <h1>Hello</h1>\n      <p>Edit me.</p>\n    </main>\n  </body>\n</html>\n',
-    "web/styles.css":
-      ":root {\n  --accent: #6c7cff;\n}\n\n.card {\n  max-width: 40rem;\n  margin: 4rem auto;\n  padding: 2rem;\n  border-radius: 12px;\n  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);\n}\n",
-    "data/config.json": '{\n  "name": "demo",\n  "version": "1.0.0",\n  "features": ["tabs", "search", "themes"],\n  "nested": { "enabled": true, "limit": 42 }\n}\n',
+    "web/index.html": '<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><title>Demo</title></head>\n  <body><main class="card"><h1>Hello</h1><p>Edit me.</p></main></body>\n</html>\n',
+    "web/styles.css": ":root {\n  --accent: #6c7cff;\n}\n.card {\n  max-width: 40rem;\n  margin: 4rem auto;\n  padding: 2rem;\n  border-radius: 12px;\n}\n",
+    "data/config.json": '{\n  "name": "demo",\n  "version": "1.0.0",\n  "features": ["tabs", "search", "themes"]\n}\n',
     "logs/server.log": log,
   };
-  const files = new Map<string, MemFile>();
-  for (const [rel, text] of Object.entries(entries)) files.set(`${ROOT}/${rel}`, { text, mtime: now });
-  return files;
+  return new Map(Object.entries(entries).map(([rel, text]) => [`${ROOT}/${rel}`, { text, mtime: now }]));
 }
 
 export function createWebBackend(): Backend {
   const files = seed();
   const emptyDirs = new Set<string>();
-  let searchGeneration = 0;
+  let searchGen = 0;
 
-  const statOf = (path: string): FileStat | null => {
-    const f = files.get(path);
+  const statOf = (p: string): FileStat | null => {
+    const f = files.get(p);
     return f ? { mtime: f.mtime, size: f.text.length, readonly: false } : null;
   };
-  const isDir = (path: string) => {
-    if (emptyDirs.has(path) || path === ROOT) return true;
-    const prefix = path.endsWith("/") ? path : path + "/";
-    for (const key of files.keys()) if (key.startsWith(prefix)) return true;
-    for (const key of emptyDirs) if (key.startsWith(prefix)) return true;
+  const isDir = (p: string) => {
+    if (emptyDirs.has(p) || p === ROOT) return true;
+    const prefix = p.endsWith("/") ? p : p + "/";
+    for (const k of files.keys()) if (k.startsWith(prefix)) return true;
+    for (const k of emptyDirs) if (k.startsWith(prefix)) return true;
     return false;
   };
-
-  function buildRegex(o: SearchOptions): RegExp {
-    let source = o.regex ? o.query : o.query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (o.wholeWord) source = `\\b(?:${source})\\b`;
-    return new RegExp(source, o.caseSensitive ? "gm" : "gim");
-  }
+  const buildRegex = (o: SearchOptions) => {
+    let src = o.regex ? o.query : o.query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (o.wholeWord) src = `\\b(?:${src})\\b`;
+    return new RegExp(src, o.caseSensitive ? "gm" : "gim");
+  };
 
   return {
     native: false,
-
-    async readFile(path) {
-      const f = files.get(path);
-      if (!f) throw new Error(`File not found: ${path}`);
+    async readFile(p) {
+      const f = files.get(p);
+      if (!f) throw new Error(`File not found: ${p}`);
       return {
         text: f.text,
         encoding: "UTF-8",
@@ -77,21 +65,18 @@ export function createWebBackend(): Backend {
         eol: f.text.includes("\r\n") ? "crlf" : f.text.includes("\n") ? "lf" : "",
         binary: false,
         lossy: false,
-        ...statOf(path)!,
+        ...statOf(p)!,
       };
     },
-
-    async writeFile(path, text) {
-      files.set(path, { text, mtime: Date.now() });
-      return statOf(path)!;
+    async writeFile(p, text) {
+      files.set(p, { text, mtime: Date.now() });
+      return statOf(p)!;
     },
-
     async statFiles(paths) {
       return paths.map(statOf);
     },
-
-    async readDir(path) {
-      const prefix = path.endsWith("/") ? path : path + "/";
+    async readDir(p) {
+      const prefix = p.endsWith("/") ? p : p + "/";
       const seen = new Map<string, DirEntry>();
       const add = (full: string, forceDir: boolean) => {
         if (!full.startsWith(prefix)) return;
@@ -102,78 +87,71 @@ export function createWebBackend(): Backend {
         const dir = forceDir || slash >= 0;
         if (!seen.has(name) || dir) seen.set(name, { name, path: prefix + name, isDir: dir });
       };
-      for (const key of files.keys()) add(key, false);
-      for (const key of emptyDirs) add(key, true);
+      for (const k of files.keys()) add(k, false);
+      for (const k of emptyDirs) add(k, true);
       return [...seen.values()].sort(
         (a, b) => Number(b.isDir) - Number(a.isDir) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
       );
     },
-
-    async pathInfo(path) {
-      return { path, exists: files.has(path) || isDir(path), isDir: isDir(path) };
+    async pathInfo(p) {
+      return { path: p, exists: files.has(p) || isDir(p), isDir: isDir(p) };
     },
-
-    async createFile(path) {
-      if (files.has(path)) throw new Error("A file with that name already exists.");
-      files.set(path, { text: "", mtime: Date.now() });
+    async createFile(p) {
+      if (files.has(p)) throw new Error("A file with that name already exists.");
+      files.set(p, { text: "", mtime: Date.now() });
     },
-
-    async createDir(path) {
-      if (isDir(path)) throw new Error("A folder with that name already exists.");
-      emptyDirs.add(path);
+    async createDir(p) {
+      if (isDir(p)) throw new Error("A folder with that name already exists.");
+      emptyDirs.add(p);
     },
-
     async renamePath(from, to) {
+      if (from !== to && (files.has(to) || isDir(to))) throw new Error("A file or folder with that name already exists.");
       const f = files.get(from);
       if (f) {
         files.delete(from);
         files.set(to, f);
         return;
       }
-      for (const [key, value] of [...files]) {
-        if (key.startsWith(from + "/")) {
-          files.delete(key);
-          files.set(to + key.slice(from.length), value);
+      const prefix = from + "/";
+      for (const [k, v] of [...files]) {
+        if (k.startsWith(prefix)) {
+          files.delete(k);
+          files.set(to + k.slice(from.length), v);
         }
       }
-      if (emptyDirs.delete(from)) emptyDirs.add(to);
+      for (const d of [...emptyDirs]) {
+        if (d === from || d.startsWith(prefix)) {
+          emptyDirs.delete(d);
+          emptyDirs.add(to + d.slice(from.length));
+        }
+      }
     },
-
-    async trashPath(path) {
-      files.delete(path);
-      emptyDirs.delete(path);
-      for (const key of [...files.keys()]) if (key.startsWith(path + "/")) files.delete(key);
+    async trashPath(p) {
+      const prefix = p + "/";
+      files.delete(p);
+      for (const k of [...files.keys()]) if (k.startsWith(prefix)) files.delete(k);
+      for (const d of [...emptyDirs]) if (d === p || d.startsWith(prefix)) emptyDirs.delete(d);
     },
-
-    async loadState(key) {
-      return localStorage.getItem(STATE_PREFIX + key);
-    },
-    async saveState(key, value) {
-      localStorage.setItem(STATE_PREFIX + key, value);
-    },
-    async deleteState(key) {
-      localStorage.removeItem(STATE_PREFIX + key);
-    },
-    async listState(prefix) {
-      return Object.keys(localStorage)
+    loadState: async (k) => localStorage.getItem(STATE_PREFIX + k),
+    saveState: async (k, v) => void localStorage.setItem(STATE_PREFIX + k, v),
+    deleteState: async (k) => void localStorage.removeItem(STATE_PREFIX + k),
+    listState: async (prefix) =>
+      Object.keys(localStorage)
         .filter((k) => k.startsWith(STATE_PREFIX + prefix))
-        .map((k) => k.slice(STATE_PREFIX.length));
-    },
-
+        .map((k) => k.slice(STATE_PREFIX.length)),
     async listFiles(root) {
       const prefix = root + "/";
       return { files: [...files.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)), truncated: false };
     },
-
     async searchInFiles(root, options, onEvent: (e: SearchEvent) => void) {
-      const generation = ++searchGeneration;
+      const gen = ++searchGen;
       const started = performance.now();
       const re = buildRegex(options);
       const max = options.maxResults ?? 5000;
       let total = 0;
       let fileCount = 0;
-      for (const [path, file] of files) {
-        if (!path.startsWith(root + "/") || total >= max) continue;
+      for (const [p, file] of files) {
+        if (!p.startsWith(root + "/") || total >= max) continue;
         const matches: SearchMatch[] = [];
         const lines = file.text.split("\n");
         for (let i = 0; i < lines.length && total + matches.length < max; i++) {
@@ -195,7 +173,7 @@ export function createWebBackend(): Backend {
         if (matches.length) {
           total += matches.length;
           fileCount++;
-          onEvent({ type: "file", path, rel: path.slice(root.length + 1), matches });
+          onEvent({ type: "file", path: p, rel: p.slice(root.length + 1), matches });
         }
       }
       onEvent({
@@ -203,51 +181,45 @@ export function createWebBackend(): Backend {
         files: fileCount,
         matches: total,
         truncated: total >= max,
-        cancelled: generation !== searchGeneration,
+        cancelled: gen !== searchGen,
         elapsedMs: Math.round(performance.now() - started),
       });
     },
-
-    async cancelSearch() {
-      searchGeneration++;
-    },
-
+    cancelSearch: async () => void searchGen++,
     async replaceInFiles(root, options, replacement) {
       const re = buildRegex(options);
       let fileCount = 0;
       let replacements = 0;
-      for (const [path, file] of files) {
-        if (!path.startsWith(root + "/")) continue;
+      for (const [p, file] of files) {
+        if (!p.startsWith(root + "/")) continue;
         let count = 0;
-        const text = file.text.replace(re, (...args) => {
+        const text = file.text.replace(re, (full, ...args) => {
+          if (full.length === 0) return "";
           count++;
           if (!options.regex) return replacement;
-          return replacement.replace(/\$(\d)/g, (_, d) => String(args[Number(d)] ?? ""));
+          return replacement.replace(/\$(\$|&|\d+)/g, (_, tok: string) =>
+            tok === "$" ? "$" : tok === "&" ? full : String(args[Number(tok) - 1] ?? ""),
+          );
         });
         if (count) {
-          files.set(path, { text, mtime: Date.now() });
+          files.set(p, { text, mtime: Date.now() });
           fileCount++;
           replacements += count;
         }
       }
       return { files: fileCount, replacements, errors: [] };
     },
-
-    async appInfo() {
-      return { version: "0.2.1", os: "browser", arch: "preview", debug: true };
-    },
+    appInfo: async () => ({ version: "0.3.0", os: "browser", arch: "preview", debug: true }),
     async checkForUpdate() {
-      // Set localStorage["textlite:mock-update"] to a version to try the update flow.
       const version = localStorage.getItem("textlite:mock-update");
       if (!version) return null;
       return {
         version,
-        currentVersion: "0.2.1",
+        currentVersion: "0.3.0",
         notes: "",
         async download(onProgress) {
-          const total = 4_000_000;
-          for (let downloaded = 0; downloaded <= total; downloaded += 500_000) {
-            onProgress({ downloaded, total });
+          for (let downloaded = 0; downloaded <= 4_000_000; downloaded += 500_000) {
+            onProgress({ downloaded, total: 4_000_000 });
             await new Promise((r) => setTimeout(r, 150));
           }
         },
@@ -258,47 +230,26 @@ export function createWebBackend(): Backend {
         async dispose() {},
       };
     },
-    async takePendingPaths() {
-      return [];
-    },
-    async onOpenPaths() {},
+    takePendingPaths: async () => [],
+    onOpenPaths: async () => {},
     onFileDrop() {},
-
-    async pickFiles() {
+    pickFiles: async () => {
       const name = window.prompt("Browser preview: path of the demo file to open", `${ROOT}/README.md`);
       return name ? [name] : [];
     },
-    async pickFolder() {
-      return ROOT;
-    },
-    async pickSavePath(suggested) {
-      return window.prompt("Browser preview: save as", suggested || `${ROOT}/untitled.txt`);
-    },
-
-    setTitle(title) {
-      document.title = title;
-    },
+    pickFolder: async () => ROOT,
+    pickSavePath: async (s) => window.prompt("Browser preview: save as", s || `${ROOT}/untitled.txt`),
+    setTitle: (t) => void (document.title = t),
     setWindowTheme() {},
-    async toggleFullscreen() {
+    toggleFullscreen: async () => {
       if (document.fullscreenElement) await document.exitFullscreen();
       else await document.documentElement.requestFullscreen();
     },
-    onCloseRequested(handler) {
-      window.addEventListener("pagehide", () => void handler());
-    },
-    async closeWindow() {
-      window.close();
-    },
-
-    async readClipboard() {
-      return navigator.clipboard.readText();
-    },
-    async writeClipboard(text) {
-      await navigator.clipboard.writeText(text);
-    },
-    async reveal() {},
-    async openExternal(url) {
-      window.open(url, "_blank", "noopener");
-    },
+    onCloseRequested: (fn) => window.addEventListener("pagehide", () => void fn()),
+    closeWindow: async () => void window.close(),
+    readClipboard: () => navigator.clipboard.readText(),
+    writeClipboard: (t) => navigator.clipboard.writeText(t),
+    reveal: async () => {},
+    openExternal: async (url) => void window.open(url, "_blank", "noopener"),
   };
 }

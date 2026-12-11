@@ -13,33 +13,22 @@ import type { Backend, FileStat, OpenedFile, SearchEvent } from "./backend";
 
 export function createTauriBackend(): Backend {
   const win = getCurrentWindow();
-  // Keep a literal U+FEFF at the start of the text if the file really has one.
   const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
   const encoder = new TextEncoder();
 
   return {
     native: true,
-
     async readFile(path, encoding) {
-      // Payload: [u32 LE header length][JSON metadata][UTF-8 text].
       const raw = await invoke<ArrayBuffer | number[]>("read_file", { path, encoding: encoding ?? null });
       const buffer = raw instanceof ArrayBuffer ? raw : new Uint8Array(raw).buffer;
-      const headerLength = new DataView(buffer).getUint32(0, true);
-      const meta = JSON.parse(utf8.decode(new Uint8Array(buffer, 4, headerLength)));
-      const text = utf8.decode(new Uint8Array(buffer, 4 + headerLength));
-      return { ...meta, text } as OpenedFile;
+      const headerLen = new DataView(buffer).getUint32(0, true);
+      const meta = JSON.parse(utf8.decode(new Uint8Array(buffer, 4, headerLen)));
+      return { ...meta, text: utf8.decode(new Uint8Array(buffer, 4 + headerLen)) } as OpenedFile;
     },
-
-    writeFile(path, text, encoding, bom) {
-      return invoke<FileStat>("write_file", encoder.encode(text), {
-        headers: {
-          "x-path": encodeURIComponent(path),
-          "x-encoding": encodeURIComponent(encoding),
-          "x-bom": bom ? "1" : "0",
-        },
-      });
-    },
-
+    writeFile: (path, text, encoding, bom) =>
+      invoke<FileStat>("write_file", encoder.encode(text), {
+        headers: { "x-path": encodeURIComponent(path), "x-encoding": encodeURIComponent(encoding), "x-bom": bom ? "1" : "0" },
+      }),
     statFiles: (paths) => invoke("stat_files", { paths }),
     readDir: (path) => invoke("read_dir", { path }),
     pathInfo: (path) => invoke("path_info", { path }),
@@ -47,14 +36,11 @@ export function createTauriBackend(): Backend {
     createDir: (path) => invoke("create_dir", { path }),
     renamePath: (from, to) => invoke("rename_path", { from, to }),
     trashPath: (path) => invoke("trash_path", { path }),
-
     loadState: (key) => invoke("load_state", { key }),
     saveState: (key, value) => invoke("save_state", { key, value }),
     deleteState: (key) => invoke("delete_state", { key }),
     listState: (prefix) => invoke("list_state", { prefix }),
-
     listFiles: (root) => invoke("list_files", { root }),
-
     searchInFiles(root, options, onEvent) {
       const channel = new Channel<SearchEvent>();
       channel.onmessage = onEvent;
@@ -62,9 +48,7 @@ export function createTauriBackend(): Backend {
     },
     cancelSearch: () => invoke("cancel_search"),
     replaceInFiles: (root, options, replacement) => invoke("replace_in_files", { root, options, replacement }),
-
     appInfo: () => invoke("app_info"),
-
     async checkForUpdate() {
       const update = await check({ timeout: 30000 });
       if (!update) return null;
@@ -75,79 +59,51 @@ export function createTauriBackend(): Backend {
         async download(onProgress) {
           let downloaded = 0;
           let total: number | null = null;
-          await update.download((event) => {
-            if (event.event === "Started") total = event.data.contentLength ?? null;
-            else if (event.event === "Progress") downloaded += event.data.chunkLength;
+          await update.download((ev) => {
+            if (ev.event === "Started") total = ev.data.contentLength ?? null;
+            else if (ev.event === "Progress") downloaded += ev.data.chunkLength;
             onProgress({ downloaded, total });
           });
         },
         async installAndRestart() {
-          // On Windows the process ends inside install() and the installer restarts
-          // the app, so the window's size and position are saved here, not on close.
           await invoke("save_window_state").catch(console.error);
           await update.install();
           await relaunch();
         },
-        async dispose() {
-          await update.close().catch(() => {});
-        },
+        dispose: () => update.close().catch(() => {}),
       };
     },
     takePendingPaths: () => invoke("take_pending_paths"),
-
-    async onOpenPaths(handler) {
-      await listen<string[]>("open-paths", (event) => handler(event.payload));
-    },
-
-    onFileDrop(handler) {
-      void getCurrentWebview().onDragDropEvent((event) => {
-        if (event.payload.type === "drop") handler(event.payload.paths);
-      });
-    },
-
+    onOpenPaths: async (handler) => void (await listen<string[]>("open-paths", (e) => handler(e.payload))),
+    onFileDrop: (handler) => void getCurrentWebview().onDragDropEvent((e) => e.payload.type === "drop" && handler(e.payload.paths)),
     async pickFiles() {
       const picked = await open({ multiple: true, directory: false, title: "Open File" });
-      if (!picked) return [];
-      return Array.isArray(picked) ? picked : [picked];
+      return !picked ? [] : Array.isArray(picked) ? picked : [picked];
     },
-
-    async pickFolder() {
+    pickFolder: async () => {
       const picked = await open({ directory: true, multiple: false, title: "Open Folder" });
       return typeof picked === "string" ? picked : null;
     },
-
-    pickSavePath: (suggested) => save({ defaultPath: suggested, title: "Save As" }),
-
-    setTitle(title) {
-      void win.setTitle(title);
-    },
-
-    setWindowTheme(dark) {
-      void win.setTheme(dark ? "dark" : "light").catch(() => {});
-    },
-
-    async toggleFullscreen() {
-      await win.setFullscreen(!(await win.isFullscreen()));
-    },
-
+    pickSavePath: (defaultPath) => save({ defaultPath, title: "Save As" }),
+    setTitle: (title) => void win.setTitle(title),
+    setWindowTheme: (dark) => void win.setTheme(dark ? "dark" : "light").catch(() => {}),
+    toggleFullscreen: async () => win.setFullscreen(!(await win.isFullscreen())),
     onCloseRequested(handler) {
       void win.onCloseRequested(async (event) => {
         event.preventDefault();
-        let mayClose = true;
+        let ok = true;
         try {
-          mayClose = await handler();
+          ok = await handler();
         } catch (e) {
           console.error("close handler failed", e);
         }
-        if (mayClose) await win.destroy();
+        if (ok) await win.destroy();
       });
     },
-
     closeWindow: () => win.close(),
-
-    readClipboard: () => readText(),
-    writeClipboard: (text) => writeText(text),
-    reveal: (path) => revealItemInDir(path),
-    openExternal: (url) => openUrl(url),
+    readClipboard: readText,
+    writeClipboard: writeText,
+    reveal: revealItemInDir,
+    openExternal: openUrl,
   };
 }

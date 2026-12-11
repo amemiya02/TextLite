@@ -1,5 +1,4 @@
-// Every command in the app, plus the menu bar and editor context menu built
-// from them.
+// Every command in the app, plus the menu bar and editor context menu.
 
 import {
   addCursorAbove,
@@ -25,82 +24,77 @@ import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { backend } from "./core/backend";
 import { registerCommands, type Command } from "./core/commands";
-import { bookmarkLines, clearBookmarks, gotoBookmark, toggleBookmark } from "./editor/bookmarks";
 import { settings, type Settings } from "./core/settings";
 import { clamp, errorMessage, isMac, isWindows } from "./core/util";
 import { workspace } from "./core/workspace";
+import { bookmarkLines, clearBookmarks, gotoBookmark, toggleBookmark } from "./editor/bookmarks";
 import { listMatches, openFind } from "./editor/findPanel";
 import { languageNames } from "./editor/languages";
 import * as text from "./editor/textCommands";
 import { applyTheme, themes } from "./themes";
-import { checkForUpdates } from "./updater";
 import { confirmDialog, toast } from "./ui/dialogs";
-import { ICONS_LICENSE } from "./ui/fileIcons.data";
 import { openKeybindings } from "./ui/keybindings";
 import { pickLocation } from "./ui/locations";
 import { openMenu } from "./ui/menu";
 import type { MenuDefinition } from "./ui/menubar";
 import { openPalette, openRecent } from "./ui/palette";
 import { pick } from "./ui/quickpick";
+import { checkForUpdates } from "./updater";
 
-/** What commands need from the window layout. */
 export interface UiApi {
   showSidebar(view: "explorer" | "search"): void;
   focusSearch(query?: string): void;
 }
 
-/** [label, encoding name as the backend reports it, write a BOM] */
-const ENCODINGS: [string, string, boolean][] = [
-  ["UTF-8", "UTF-8", false],
+const ENCODINGS: [string, string, boolean?][] = [
+  ["UTF-8", "UTF-8"],
   ["UTF-8 with BOM", "UTF-8", true],
   ["UTF-16 LE", "UTF-16LE", true],
   ["UTF-16 BE", "UTF-16BE", true],
-  ["Western (Windows-1252)", "windows-1252", false],
-  ["Western (ISO-8859-15)", "ISO-8859-15", false],
-  ["Central European (Windows-1250)", "windows-1250", false],
-  ["Central European (ISO-8859-2)", "ISO-8859-2", false],
-  ["Cyrillic (Windows-1251)", "windows-1251", false],
-  ["Cyrillic (KOI8-R)", "KOI8-R", false],
-  ["Cyrillic (KOI8-U)", "KOI8-U", false],
-  ["Greek (Windows-1253)", "windows-1253", false],
-  ["Turkish (Windows-1254)", "windows-1254", false],
-  ["Hebrew (Windows-1255)", "windows-1255", false],
-  ["Arabic (Windows-1256)", "windows-1256", false],
-  ["Baltic (Windows-1257)", "windows-1257", false],
-  ["Vietnamese (Windows-1258)", "windows-1258", false],
-  ["Thai (Windows-874)", "windows-874", false],
-  ["Chinese Simplified (GBK)", "GBK", false],
-  ["Chinese Simplified (GB18030)", "gb18030", false],
-  ["Chinese Traditional (Big5)", "Big5", false],
-  ["Japanese (Shift JIS)", "Shift_JIS", false],
-  ["Japanese (EUC-JP)", "EUC-JP", false],
-  ["Japanese (ISO-2022-JP)", "ISO-2022-JP", false],
-  ["Korean (EUC-KR)", "EUC-KR", false],
-  ["DOS Cyrillic (IBM866)", "IBM866", false],
-  ["Mac Roman", "macintosh", false],
+  ["Western (Windows-1252)", "windows-1252"],
+  ["Western (ISO-8859-15)", "ISO-8859-15"],
+  ["Central European (Windows-1250)", "windows-1250"],
+  ["Central European (ISO-8859-2)", "ISO-8859-2"],
+  ["Cyrillic (Windows-1251)", "windows-1251"],
+  ["Cyrillic (KOI8-R)", "KOI8-R"],
+  ["Cyrillic (KOI8-U)", "KOI8-U"],
+  ["Greek (Windows-1253)", "windows-1253"],
+  ["Turkish (Windows-1254)", "windows-1254"],
+  ["Hebrew (Windows-1255)", "windows-1255"],
+  ["Arabic (Windows-1256)", "windows-1256"],
+  ["Baltic (Windows-1257)", "windows-1257"],
+  ["Vietnamese (Windows-1258)", "windows-1258"],
+  ["Thai (Windows-874)", "windows-874"],
+  ["Chinese Simplified (GBK)", "GBK"],
+  ["Chinese Simplified (GB18030)", "gb18030"],
+  ["Chinese Traditional (Big5)", "Big5"],
+  ["Japanese (Shift JIS)", "Shift_JIS"],
+  ["Japanese (EUC-JP)", "EUC-JP"],
+  ["Japanese (ISO-2022-JP)", "ISO-2022-JP"],
+  ["Korean (EUC-KR)", "EUC-KR"],
+  ["DOS Cyrillic (IBM866)", "IBM866"],
+  ["Mac Roman", "macintosh"],
 ];
 
 const hasDoc = () => !!workspace.active?.state;
 const activeDoc = () => (workspace.active?.state ? workspace.active : null);
-
-/** Wraps an editor command so it runs on the shared view and returns focus to it. */
 const editor = (fn: (view: EditorView) => unknown) => () => {
   if (!hasDoc()) return;
   fn(workspace.view);
   workspace.view.focus();
 };
 
-/** Text of the selection; with no selection, the whole current line(s), like most editors. */
 function clipboardText(state: EditorState): string {
   const ranges = state.selection.ranges.filter((r) => !r.empty);
   if (ranges.length) return ranges.map((r) => state.sliceDoc(r.from, r.to)).join("\n");
-  const lines = new Set(state.selection.ranges.map((r) => state.doc.lineAt(r.head).number));
-  return [...lines].map((n) => state.doc.line(n).text + "\n").join("");
+  return [...new Set(state.selection.ranges.map((r) => state.doc.lineAt(r.head).number))]
+    .map((n) => state.doc.line(n).text + "\n")
+    .join("");
 }
 
 async function copy(cut: boolean): Promise<void> {
   if (!hasDoc()) return;
-  const view = workspace.view;
+  const { view } = workspace;
   const { state } = view;
   await backend.writeClipboard(clipboardText(state));
   if (cut && !state.readOnly) {
@@ -120,22 +114,16 @@ async function paste(): Promise<void> {
     return;
   }
   if (!clip) return;
-  const view = workspace.view;
-  view.dispatch(view.state.replaceSelection(clip.replace(/\r\n?/g, "\n")), { userEvent: "input.paste", scrollIntoView: true });
-  view.focus();
+  workspace.view.dispatch(workspace.view.state.replaceSelection(clip.replace(/\r\n?/g, "\n")), { userEvent: "input.paste", scrollIntoView: true });
+  workspace.view.focus();
 }
 
-function zoom(delta: number): void {
-  settings.set({ fontSize: delta === 0 ? 14 : clamp(settings.get("fontSize") + delta, 8, 40) });
-}
+const zoom = (d: number) => settings.set({ fontSize: d === 0 ? 14 : clamp(settings.get("fontSize") + d, 8, 40) });
 
 async function pickLanguage(): Promise<void> {
   const doc = activeDoc();
   if (!doc) return;
-  const name = await pick(
-    "Select language mode",
-    languageNames().map((n) => ({ label: n, value: n, checked: n === doc.language })),
-  );
+  const name = await pick("Select language mode", languageNames().map((n) => ({ label: n, value: n, checked: n === doc.language })));
   if (name) workspace.setLanguage(doc, name);
 }
 
@@ -151,11 +139,7 @@ async function pickEncoding(): Promise<void> {
   if (!action) return;
   const choice = await pick(
     action === "reopen" ? "Reopen with encoding" : "Save with encoding",
-    ENCODINGS.map(([label, name, bom]) => ({
-      label,
-      value: { name, bom },
-      checked: doc.encoding === name && doc.bom === bom,
-    })),
+    ENCODINGS.map(([label, name, bom = false]) => ({ label, value: { name, bom }, checked: doc.encoding === name && doc.bom === bom })),
   );
   if (!choice) return;
   if (action === "reopen") {
@@ -163,10 +147,7 @@ async function pickEncoding(): Promise<void> {
       const answer = await confirmDialog({
         title: "Discard changes?",
         message: `Reopening ${doc.name} with another encoding discards your unsaved changes.`,
-        buttons: [
-          { id: "cancel", label: "Cancel", primary: true },
-          { id: "reopen", label: "Reopen", danger: true },
-        ],
+        buttons: [{ id: "cancel", label: "Cancel", primary: true }, { id: "reopen", label: "Reopen", danger: true }],
       });
       if (answer !== "reopen") return;
     }
@@ -220,26 +201,22 @@ async function pickTheme(): Promise<void> {
   };
   const choice = await pick(
     "Select color theme",
-    [{ id: "auto", label: "Auto (follow system)" }, ...themes].map((t) => ({
-      label: t.label,
-      value: t.id,
-      checked: t.id === original,
-    })),
+    [{ id: "auto", label: "Auto (follow system)" }, ...themes].map((t) => ({ label: t.label, value: t.id, checked: t.id === original })),
     (id) => preview(id ?? original),
   );
   if (choice && choice !== original) settings.set({ theme: choice });
   else preview(original);
 }
 
-function jumpToBookmark(direction: 1 | -1): void {
+function jumpToBookmark(dir: 1 | -1): void {
   if (!hasDoc()) return;
-  if (!gotoBookmark(workspace.view, direction)) toast("This file has no bookmarks. Add one with Toggle Bookmark.");
+  if (!gotoBookmark(workspace.view, dir)) toast("This file has no bookmarks. Add one with Toggle Bookmark.");
   workspace.view.focus();
 }
 
 function listBookmarks(): void {
   if (!hasDoc()) return;
-  const view = workspace.view;
+  const { view } = workspace;
   const { state } = view;
   const here = state.doc.lineAt(state.selection.main.head).number;
   const lines = bookmarkLines(state);
@@ -250,25 +227,22 @@ function listBookmarks(): void {
     initial: Math.max(0, lines.findIndex((n) => n >= here)),
     items: lines.map((n) => {
       const line = state.doc.line(n);
-      const text = line.text.trim().slice(0, 160).replace(/\t/g, " ");
-      return { label: text || "(empty line)", hint: `:${n}`, from: line.from, to: line.from };
+      return { label: line.text.trim().slice(0, 160).replace(/\t/g, " ") || "(empty line)", hint: `:${n}`, from: line.from, to: line.from };
     }),
   });
 }
 
 async function about(): Promise<void> {
   const info = await backend.appInfo();
-  const answer = await confirmDialog({
+  const ans = await confirmDialog({
     title: "TextLite",
     message: `Version ${info.version} (${info.os} ${info.arch})`,
     detail: "A light-weight, fast, cross-platform text editor. Built with Tauri and CodeMirror.",
-    buttons: [
-      { id: "ok", label: "OK", primary: true },
-      { id: "notices", label: "Third-Party Notices" },
-    ],
+    buttons: [{ id: "ok", label: "OK", primary: true }, { id: "notices", label: "Third-Party Notices" }],
     cancelId: "ok",
   });
-  if (answer !== "notices") return;
+  if (ans !== "notices") return;
+  const { ICONS_LICENSE } = await import("./ui/fileIcons.data");
   await confirmDialog({
     title: "Third-Party Notices",
     message: "The file-type icons are from Material Icon Theme.",
@@ -278,18 +252,18 @@ async function about(): Promise<void> {
   });
 }
 
+type BoolKey = { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings];
+
 export function registerAppCommands(ui: UiApi): void {
-  const toggleSetting = (id: string, title: string, key: { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings], shortcut?: string): Command => ({
-    id,
-    title,
-    category: "View",
-    key: shortcut,
-    run: () => settings.toggle(key),
-    checked: () => settings.get(key),
+  const toggle = (id: string, title: string, key: BoolKey, shortcut?: string): Command => ({
+    id, title, category: "View", key: shortcut, run: () => settings.toggle(key), checked: () => settings.get(key),
+  });
+  const ed = (id: string, title: string, category: string, fn: (v: EditorView) => unknown, extra?: Partial<Command>): Command => ({
+    id, title, category, enabled: hasDoc, run: editor(fn), ...extra,
   });
 
-  const commands: Command[] = [
-    // ---- File ----
+  registerCommands([
+    // File
     { id: "file.new", title: "New File", category: "File", key: "Mod+N", run: () => workspace.newFile() },
     { id: "file.open", title: "Open File…", category: "File", key: "Mod+O", run: () => workspace.openFileDialog() },
     { id: "file.openFolder", title: "Open Folder…", category: "File", key: "Mod+Shift+O", run: () => workspace.openFolderDialog() },
@@ -297,71 +271,53 @@ export function registerAppCommands(ui: UiApi): void {
     { id: "file.save", title: "Save", category: "File", key: "Mod+S", enabled: hasDoc, run: () => workspace.save(workspace.active!) },
     { id: "file.saveAs", title: "Save As…", category: "File", key: "Mod+Shift+S", enabled: () => hasDoc() && workspace.active!.kind === "file", run: () => workspace.save(workspace.active!, { saveAs: true }) },
     { id: "file.saveAll", title: "Save All", category: "File", run: () => workspace.saveAll() },
-    {
-      id: "file.revert",
-      title: "Revert File",
-      category: "File",
-      enabled: () => !!activeDoc()?.path,
-      run: () => workspace.reload(workspace.active!),
-    },
+    { id: "file.revert", title: "Revert File", category: "File", enabled: () => !!activeDoc()?.path, run: () => workspace.reload(workspace.active!) },
     { id: "file.encoding", title: "Change Encoding…", category: "File", enabled: () => activeDoc()?.kind === "file", run: pickEncoding },
     { id: "file.eol", title: "Change Line Endings…", category: "File", enabled: () => activeDoc()?.kind === "file", run: pickEol },
     { id: "file.close", title: "Close Tab", category: "File", key: "Mod+W", enabled: () => !!workspace.active, run: () => workspace.close(workspace.active!) },
     { id: "file.closeAll", title: "Close All Tabs", category: "File", key: "Mod+Shift+W", enabled: () => workspace.docs.length > 0, run: () => workspace.closeMany([...workspace.docs]) },
     { id: "file.reopenClosed", title: "Reopen Closed Tab", category: "File", key: "Mod+Shift+T", run: () => workspace.reopenClosed() },
     { id: "file.closeFolder", title: "Close Folder", category: "File", enabled: () => !!workspace.folder, run: () => workspace.setFolder(null) },
-    {
-      id: "file.copyPath",
-      title: "Copy Path of Active File",
-      category: "File",
-      enabled: () => !!workspace.active?.path,
-      run: () => backend.writeClipboard(workspace.active!.path!),
-    },
-    {
-      id: "file.reveal",
-      title: "Reveal Active File in File Manager",
-      category: "File",
-      enabled: () => !!workspace.active?.path && backend.native,
-      run: () => backend.reveal(workspace.active!.path!),
-    },
+    { id: "file.copyPath", title: "Copy Path of Active File", category: "File", enabled: () => !!workspace.active?.path, run: () => backend.writeClipboard(workspace.active!.path!) },
+    { id: "file.reveal", title: "Reveal Active File in File Manager", category: "File", enabled: () => !!workspace.active?.path && backend.native, run: () => backend.reveal(workspace.active!.path!) },
     { id: "app.quit", title: "Exit", category: "File", keyHint: isWindows ? "Alt+F4" : undefined, key: isWindows ? undefined : "Mod+Q", run: () => backend.closeWindow() },
 
-    // ---- Edit ----
-    { id: "edit.undo", title: "Undo", category: "Edit", keyHint: "Mod+Z", enabled: hasDoc, run: editor(undo) },
-    { id: "edit.redo", title: "Redo", category: "Edit", keyHint: isMac ? "Mod+Shift+Z" : "Mod+Y", enabled: hasDoc, run: editor(redo) },
+    // Edit
+    ed("edit.undo", "Undo", "Edit", undo, { keyHint: "Mod+Z" }),
+    ed("edit.redo", "Redo", "Edit", redo, { keyHint: isMac ? "Mod+Shift+Z" : "Mod+Y" }),
     { id: "edit.cut", title: "Cut", category: "Edit", keyHint: "Mod+X", enabled: hasDoc, run: () => copy(true) },
     { id: "edit.copy", title: "Copy", category: "Edit", keyHint: "Mod+C", enabled: hasDoc, run: () => copy(false) },
     { id: "edit.paste", title: "Paste", category: "Edit", keyHint: "Mod+V", enabled: hasDoc, run: paste },
-    { id: "edit.toggleComment", title: "Toggle Line Comment", category: "Edit", keyHint: "Mod+/", enabled: hasDoc, run: editor(toggleComment) },
-    { id: "edit.toggleBlockComment", title: "Toggle Block Comment", category: "Edit", keyHint: "Alt+Shift+A", enabled: hasDoc, run: editor(toggleBlockComment) },
-    { id: "edit.indent", title: "Indent Lines", category: "Edit", keyHint: "Mod+]", enabled: hasDoc, run: editor(indentMore) },
-    { id: "edit.outdent", title: "Outdent Lines", category: "Edit", keyHint: "Mod+[", enabled: hasDoc, run: editor(indentLess) },
-    { id: "edit.duplicateLine", title: "Duplicate Line", category: "Edit", key: "Mod+Shift+D", when: "editor", enabled: hasDoc, run: editor(copyLineDown) },
-    { id: "edit.deleteLine", title: "Delete Line", category: "Edit", keyHint: "Mod+Shift+K", enabled: hasDoc, run: editor(deleteLine) },
-    { id: "edit.moveLineUp", title: "Move Line Up", category: "Edit", keyHint: "Alt+ArrowUp", enabled: hasDoc, run: editor(moveLineUp) },
-    { id: "edit.moveLineDown", title: "Move Line Down", category: "Edit", keyHint: "Alt+ArrowDown", enabled: hasDoc, run: editor(moveLineDown) },
-    { id: "edit.joinLines", title: "Join Lines", category: "Edit", key: "Mod+J", when: "editor", enabled: hasDoc, run: editor(text.joinLines) },
-    { id: "edit.sortLines", title: "Sort Lines Ascending", category: "Edit", key: "F9", when: "editor", enabled: hasDoc, run: editor(text.sortLinesAscending) },
-    { id: "edit.sortLinesDesc", title: "Sort Lines Descending", category: "Edit", enabled: hasDoc, run: editor(text.sortLinesDescending) },
-    { id: "edit.sortLinesNatural", title: "Sort Lines Naturally (Ignore Case, Numeric)", category: "Edit", enabled: hasDoc, run: editor(text.sortLinesNatural) },
-    { id: "edit.uniqueLines", title: "Remove Duplicate Lines", category: "Edit", enabled: hasDoc, run: editor(text.removeDuplicateLines) },
-    { id: "edit.reverseLines", title: "Reverse Lines", category: "Edit", enabled: hasDoc, run: editor(text.reverseLines) },
-    { id: "edit.removeEmptyLines", title: "Remove Empty Lines", category: "Edit", enabled: hasDoc, run: editor(text.removeEmptyLines) },
-    { id: "edit.upperCase", title: "Transform to Uppercase", category: "Edit", enabled: hasDoc, run: editor(text.toUpperCase) },
-    { id: "edit.lowerCase", title: "Transform to Lowercase", category: "Edit", enabled: hasDoc, run: editor(text.toLowerCase) },
-    { id: "edit.titleCase", title: "Transform to Title Case", category: "Edit", enabled: hasDoc, run: editor(text.toTitleCase) },
-    { id: "edit.trimWhitespace", title: "Trim Trailing Whitespace", category: "Edit", enabled: hasDoc, run: editor(text.trimTrailingWhitespace) },
+    ed("edit.toggleComment", "Toggle Line Comment", "Edit", toggleComment, { keyHint: "Mod+/" }),
+    ed("edit.toggleBlockComment", "Toggle Block Comment", "Edit", toggleBlockComment, { keyHint: "Alt+Shift+A" }),
+    ed("edit.indent", "Indent Lines", "Edit", indentMore, { keyHint: "Mod+]" }),
+    ed("edit.outdent", "Outdent Lines", "Edit", indentLess, { keyHint: "Mod+[" }),
+    ed("edit.duplicateLine", "Duplicate Line", "Edit", copyLineDown, { key: "Mod+Shift+D", when: "editor" }),
+    ed("edit.deleteLine", "Delete Line", "Edit", deleteLine, { keyHint: "Mod+Shift+K" }),
+    ed("edit.moveLineUp", "Move Line Up", "Edit", moveLineUp, { keyHint: "Alt+ArrowUp" }),
+    ed("edit.moveLineDown", "Move Line Down", "Edit", moveLineDown, { keyHint: "Alt+ArrowDown" }),
+    ed("edit.joinLines", "Join Lines", "Edit", text.joinLines, { key: "Mod+J", when: "editor" }),
+    ed("edit.sortLines", "Sort Lines Ascending", "Edit", text.sortLinesAscending, { key: "F9", when: "editor" }),
+    ed("edit.sortLinesDesc", "Sort Lines Descending", "Edit", text.sortLinesDescending),
+    ed("edit.sortLinesNatural", "Sort Lines Naturally (Ignore Case, Numeric)", "Edit", text.sortLinesNatural),
+    ed("edit.uniqueLines", "Remove Duplicate Lines", "Edit", text.removeDuplicateLines),
+    ed("edit.reverseLines", "Reverse Lines", "Edit", text.reverseLines),
+    ed("edit.removeEmptyLines", "Remove Empty Lines", "Edit", text.removeEmptyLines),
+    ed("edit.upperCase", "Transform to Uppercase", "Edit", text.toUpperCase),
+    ed("edit.lowerCase", "Transform to Lowercase", "Edit", text.toLowerCase),
+    ed("edit.titleCase", "Transform to Title Case", "Edit", text.toTitleCase),
+    ed("edit.trimWhitespace", "Trim Trailing Whitespace", "Edit", text.trimTrailingWhitespace),
 
-    // ---- Selection ----
-    { id: "selection.all", title: "Select All", category: "Selection", keyHint: "Mod+A", enabled: hasDoc, run: editor(selectAll) },
-    { id: "selection.line", title: "Select Line", category: "Selection", key: "Mod+L", when: "editor", enabled: hasDoc, run: editor(selectLine) },
-    { id: "selection.expand", title: "Expand Selection to Enclosing Syntax", category: "Selection", keyHint: "Mod+I", enabled: hasDoc, run: editor(selectParentSyntax) },
-    { id: "selection.nextOccurrence", title: "Add Next Occurrence", category: "Selection", key: "Mod+D", when: "editor", enabled: hasDoc, run: editor(selectNextOccurrence) },
-    { id: "selection.allOccurrences", title: "Select All Occurrences", category: "Selection", key: "Mod+Shift+L", when: "editor", enabled: hasDoc, run: editor(selectSelectionMatches) },
-    { id: "selection.cursorAbove", title: "Add Cursor Above", category: "Selection", key: "Mod+Alt+ArrowUp", when: "editor", enabled: hasDoc, run: editor(addCursorAbove) },
-    { id: "selection.cursorBelow", title: "Add Cursor Below", category: "Selection", key: "Mod+Alt+ArrowDown", when: "editor", enabled: hasDoc, run: editor(addCursorBelow) },
+    // Selection
+    ed("selection.all", "Select All", "Selection", selectAll, { keyHint: "Mod+A" }),
+    ed("selection.line", "Select Line", "Selection", selectLine, { key: "Mod+L", when: "editor" }),
+    ed("selection.expand", "Expand Selection to Enclosing Syntax", "Selection", selectParentSyntax, { keyHint: "Mod+I" }),
+    ed("selection.nextOccurrence", "Add Next Occurrence", "Selection", selectNextOccurrence, { key: "Mod+D", when: "editor" }),
+    ed("selection.allOccurrences", "Select All Occurrences", "Selection", selectSelectionMatches, { key: "Mod+Shift+L", when: "editor" }),
+    ed("selection.cursorAbove", "Add Cursor Above", "Selection", addCursorAbove, { key: "Mod+Alt+ArrowUp", when: "editor" }),
+    ed("selection.cursorBelow", "Add Cursor Below", "Selection", addCursorBelow, { key: "Mod+Alt+ArrowDown", when: "editor" }),
 
-    // ---- Find ----
+    // Find
     { id: "find.find", title: "Find…", category: "Find", key: "Mod+F", enabled: hasDoc, run: () => openFind(workspace.view, false) },
     { id: "find.replace", title: "Replace…", category: "Find", key: isMac ? "Mod+Alt+F" : "Mod+H", enabled: hasDoc, run: () => openFind(workspace.view, true) },
     { id: "find.next", title: "Find Next", category: "Find", key: "F3", enabled: hasDoc, run: () => findNext(workspace.view) },
@@ -373,87 +329,70 @@ export function registerAppCommands(ui: UiApi): void {
       category: "Find",
       key: "Mod+Shift+F",
       run: () => {
-        // Seed the search with a single-line selection, if there is one.
-        const state = hasDoc() ? workspace.view.state : null;
-        const selection = state?.selection.main;
-        const seed = state && selection && !selection.empty ? state.sliceDoc(selection.from, selection.to) : "";
+        const st = hasDoc() ? workspace.view.state : null;
+        const sel = st?.selection.main;
+        const seed = st && sel && !sel.empty ? st.sliceDoc(sel.from, sel.to) : "";
         ui.focusSearch(seed && !seed.includes("\n") && seed.length < 200 ? seed : undefined);
       },
     },
 
-    // ---- View ----
+    // View & Editor
     { id: "view.palette", title: "Command Palette…", category: "View", key: "Mod+Shift+P", altKeys: ["F1"], hidden: true, run: () => openPalette(">") },
     { id: "view.explorer", title: "Show Explorer", category: "View", key: "Mod+Shift+E", run: () => ui.showSidebar("explorer") },
-    toggleSetting("view.sidebar", "Toggle Sidebar", "showSidebar", "Mod+B"),
-    toggleSetting("view.statusBar", "Toggle Status Bar", "showStatusBar"),
-    toggleSetting("view.menuBar", "Toggle Menu Bar", "showMenuBar"),
-    toggleSetting("view.minimap", "Toggle Minimap", "minimap"),
-    toggleSetting("view.fileIcons", "Toggle File Icons", "fileIcons"),
-    toggleSetting("view.wordWrap", "Toggle Word Wrap", "wordWrap", "Alt+Z"),
-    toggleSetting("view.lineNumbers", "Toggle Line Numbers", "lineNumbers"),
-    toggleSetting("view.indentGuides", "Toggle Indent Guides", "indentGuides"),
-    toggleSetting("view.whitespace", "Toggle Render Whitespace", "renderWhitespace"),
+    toggle("view.sidebar", "Toggle Sidebar", "showSidebar", "Mod+B"),
+    toggle("view.statusBar", "Toggle Status Bar", "showStatusBar"),
+    toggle("view.menuBar", "Toggle Menu Bar", "showMenuBar"),
+    toggle("view.minimap", "Toggle Minimap", "minimap"),
+    toggle("view.fileIcons", "Toggle File Icons", "fileIcons"),
+    toggle("view.wordWrap", "Toggle Word Wrap", "wordWrap", "Alt+Z"),
+    toggle("view.lineNumbers", "Toggle Line Numbers", "lineNumbers"),
+    toggle("view.indentGuides", "Toggle Indent Guides", "indentGuides"),
+    toggle("view.whitespace", "Toggle Render Whitespace", "renderWhitespace"),
     { id: "view.zoomIn", title: "Zoom In", category: "View", key: "Mod+=", altKeys: ["Mod+Shift+="], run: () => zoom(1) },
     { id: "view.zoomOut", title: "Zoom Out", category: "View", key: "Mod+-", run: () => zoom(-1) },
     { id: "view.zoomReset", title: "Reset Zoom", category: "View", key: "Mod+0", run: () => zoom(0) },
     { id: "view.theme", title: "Color Theme…", category: "View", run: pickTheme },
     { id: "view.fullscreen", title: "Toggle Full Screen", category: "View", key: "F11", run: () => backend.toggleFullscreen() },
-    { id: "view.foldAll", title: "Fold All", category: "View", enabled: hasDoc, run: editor(foldAll) },
-    { id: "view.unfoldAll", title: "Unfold All", category: "View", enabled: hasDoc, run: editor(unfoldAll) },
+    ed("view.foldAll", "Fold All", "View", foldAll),
+    ed("view.unfoldAll", "Unfold All", "View", unfoldAll),
     { id: "editor.language", title: "Change Language Mode…", category: "Editor", enabled: hasDoc, run: pickLanguage },
     { id: "editor.indentation", title: "Change Indentation…", category: "Editor", enabled: hasDoc, run: pickIndentation },
 
-    // ---- Go ----
+    // Go & Bookmarks
     { id: "go.file", title: "Go to File…", category: "Go", key: "Mod+P", hidden: true, run: () => openPalette("") },
     { id: "go.line", title: "Go to Line…", category: "Go", key: "Mod+G", enabled: hasDoc, hidden: true, run: () => openPalette(":") },
     { id: "go.symbol", title: "Go to Symbol…", category: "Go", key: "Mod+R", enabled: hasDoc, run: () => openPalette("@") },
-    { id: "bookmarks.toggle", title: "Toggle Bookmark", category: "Bookmarks", key: "Mod+F2", when: "editor", enabled: hasDoc, run: editor(toggleBookmark) },
+    ed("bookmarks.toggle", "Toggle Bookmark", "Bookmarks", toggleBookmark, { key: "Mod+F2", when: "editor" }),
     { id: "bookmarks.next", title: "Next Bookmark", category: "Bookmarks", key: "F2", when: "editor", enabled: hasDoc, run: () => jumpToBookmark(1) },
     { id: "bookmarks.previous", title: "Previous Bookmark", category: "Bookmarks", key: "Shift+F2", when: "editor", enabled: hasDoc, run: () => jumpToBookmark(-1) },
     { id: "bookmarks.list", title: "List Bookmarks…", category: "Bookmarks", enabled: hasDoc, run: listBookmarks },
-    { id: "bookmarks.clear", title: "Clear Bookmarks", category: "Bookmarks", enabled: hasDoc, run: editor(clearBookmarks) },
-    { id: "go.bracket", title: "Go to Matching Bracket", category: "Go", keyHint: "Mod+Shift+\\", enabled: hasDoc, run: editor(cursorMatchingBracket) },
+    ed("bookmarks.clear", "Clear Bookmarks", "Bookmarks", clearBookmarks),
+    ed("go.bracket", "Go to Matching Bracket", "Go", cursorMatchingBracket, { keyHint: "Mod+Shift+\\" }),
     { id: "go.nextTab", title: "Next Tab", category: "Go", key: "Mod+Tab", altKeys: ["Mod+PageDown"], run: () => workspace.activateOffset(1) },
     { id: "go.previousTab", title: "Previous Tab", category: "Go", key: "Mod+Shift+Tab", altKeys: ["Mod+PageUp"], run: () => workspace.activateOffset(-1) },
     ...Array.from({ length: 9 }, (_, i): Command => ({
-      id: `go.tab${i + 1}`,
-      title: `Go to Tab ${i + 1}`,
-      key: `Alt+${i + 1}`,
-      hidden: true,
-      run: () => {
-        const doc = workspace.docs[i];
-        if (doc) void workspace.activate(doc);
-      },
+      id: `go.tab${i + 1}`, title: `Go to Tab ${i + 1}`, key: `Alt+${i + 1}`, hidden: true,
+      run: () => { const doc = workspace.docs[i]; if (doc) void workspace.activate(doc); },
     })),
 
-    // ---- Preferences / Help ----
+    // Preferences & Help
     { id: "prefs.settings", title: "Open Settings", category: "Preferences", key: "Mod+,", run: () => workspace.openSettings() },
     { id: "prefs.resetSettings", title: "Reset All Settings to Defaults", category: "Preferences", run: () => settings.replace({}) },
     { id: "prefs.keybindings", title: "Keyboard Shortcuts…", category: "Preferences", run: () => openKeybindings() },
     { id: "help.checkUpdates", title: "Check for Updates…", category: "Help", run: () => checkForUpdates(true) },
     { id: "help.about", title: "About TextLite", category: "Help", run: about },
-  ];
-  registerCommands(commands);
+  ]);
 
   workspace.onContextMenu = (event) => {
     event.preventDefault();
     openMenu(
       [
-        { command: "edit.cut" },
-        { command: "edit.copy" },
-        { command: "edit.paste" },
-        "separator",
-        { command: "selection.all" },
-        { command: "selection.nextOccurrence" },
-        "separator",
-        { command: "edit.toggleComment" },
-        { command: "bookmarks.toggle" },
-        { command: "find.inFiles" },
-        "separator",
+        "edit.cut", "edit.copy", "edit.paste", "-",
+        "selection.all", "selection.nextOccurrence", "-",
+        "edit.toggleComment", "bookmarks.toggle", "find.inFiles", "-",
         { command: "file.copyPath", label: "Copy File Path" },
-        { command: "file.reveal", label: "Reveal in File Manager" },
-        "separator",
-        { command: "view.palette" },
+        { command: "file.reveal", label: "Reveal in File Manager" }, "-",
+        "view.palette",
       ],
       { x: event.clientX, y: event.clientY },
     );
@@ -461,141 +400,11 @@ export function registerAppCommands(ui: UiApi): void {
 }
 
 export const menuDefinitions: MenuDefinition[] = [
-  {
-    label: "File",
-    entries: [
-      { command: "file.new" },
-      { command: "file.open" },
-      { command: "file.openFolder" },
-      { command: "file.openRecent" },
-      "separator",
-      { command: "file.save" },
-      { command: "file.saveAs" },
-      { command: "file.saveAll" },
-      "separator",
-      { command: "file.encoding" },
-      { command: "file.eol" },
-      { command: "file.revert" },
-      "separator",
-      { command: "file.close" },
-      { command: "file.closeAll" },
-      { command: "file.reopenClosed" },
-      { command: "file.closeFolder" },
-      "separator",
-      { command: "prefs.settings", label: "Settings" },
-      { command: "prefs.keybindings" },
-      "separator",
-      { command: "app.quit" },
-    ],
-  },
-  {
-    label: "Edit",
-    entries: [
-      { command: "edit.undo" },
-      { command: "edit.redo" },
-      "separator",
-      { command: "edit.cut" },
-      { command: "edit.copy" },
-      { command: "edit.paste" },
-      "separator",
-      { command: "edit.toggleComment" },
-      { command: "edit.toggleBlockComment" },
-      { command: "edit.indent" },
-      { command: "edit.outdent" },
-      "separator",
-      { command: "edit.duplicateLine" },
-      { command: "edit.deleteLine" },
-      { command: "edit.moveLineUp" },
-      { command: "edit.moveLineDown" },
-      { command: "edit.joinLines" },
-      "separator",
-      { command: "edit.sortLines" },
-      { command: "edit.uniqueLines" },
-      { command: "edit.upperCase" },
-      { command: "edit.lowerCase" },
-      { command: "edit.trimWhitespace" },
-    ],
-  },
-  {
-    label: "Selection",
-    entries: [
-      { command: "selection.all" },
-      { command: "selection.line" },
-      { command: "selection.expand" },
-      "separator",
-      { command: "selection.nextOccurrence" },
-      { command: "selection.allOccurrences" },
-      "separator",
-      { command: "selection.cursorAbove" },
-      { command: "selection.cursorBelow" },
-    ],
-  },
-  {
-    label: "Find",
-    entries: [
-      { command: "find.find" },
-      { command: "find.replace" },
-      { command: "find.next" },
-      { command: "find.previous" },
-      { command: "find.listMatches" },
-      "separator",
-      { command: "find.inFiles" },
-    ],
-  },
-  {
-    label: "View",
-    entries: [
-      { command: "view.palette" },
-      "separator",
-      { command: "view.sidebar", label: "Sidebar" },
-      { command: "view.statusBar", label: "Status Bar" },
-      { command: "view.minimap", label: "Minimap" },
-      { command: "view.fileIcons", label: "File Icons" },
-      "separator",
-      { command: "view.wordWrap", label: "Word Wrap" },
-      { command: "view.lineNumbers", label: "Line Numbers" },
-      { command: "view.indentGuides", label: "Indent Guides" },
-      { command: "view.whitespace", label: "Render Whitespace" },
-      "separator",
-      { command: "view.zoomIn" },
-      { command: "view.zoomOut" },
-      { command: "view.zoomReset" },
-      "separator",
-      { command: "view.theme" },
-      { command: "editor.language" },
-      { command: "editor.indentation" },
-      "separator",
-      { command: "view.fullscreen", label: "Full Screen" },
-    ],
-  },
-  {
-    label: "Go",
-    entries: [
-      { command: "go.file" },
-      { command: "go.symbol" },
-      { command: "go.line" },
-      { command: "go.bracket" },
-      "separator",
-      { command: "bookmarks.toggle" },
-      { command: "bookmarks.next" },
-      { command: "bookmarks.previous" },
-      { command: "bookmarks.list" },
-      { command: "bookmarks.clear" },
-      "separator",
-      { command: "go.nextTab" },
-      { command: "go.previousTab" },
-      { command: "file.reopenClosed" },
-    ],
-  },
-  {
-    label: "Help",
-    entries: [
-      { command: "view.palette", label: "All Commands…" },
-      { command: "prefs.keybindings" },
-      { command: "prefs.settings" },
-      "separator",
-      { command: "help.checkUpdates" },
-      { command: "help.about" },
-    ],
-  },
+  { label: "File", entries: ["file.new", "file.open", "file.openFolder", "file.openRecent", "-", "file.save", "file.saveAs", "file.saveAll", "-", "file.encoding", "file.eol", "file.revert", "-", "file.close", "file.closeAll", "file.reopenClosed", "file.closeFolder", "-", { command: "prefs.settings", label: "Settings" }, "prefs.keybindings", "-", "app.quit"] },
+  { label: "Edit", entries: ["edit.undo", "edit.redo", "-", "edit.cut", "edit.copy", "edit.paste", "-", "edit.toggleComment", "edit.toggleBlockComment", "edit.indent", "edit.outdent", "-", "edit.duplicateLine", "edit.deleteLine", "edit.moveLineUp", "edit.moveLineDown", "edit.joinLines", "-", "edit.sortLines", "edit.uniqueLines", "edit.upperCase", "edit.lowerCase", "edit.trimWhitespace"] },
+  { label: "Selection", entries: ["selection.all", "selection.line", "selection.expand", "-", "selection.nextOccurrence", "selection.allOccurrences", "-", "selection.cursorAbove", "selection.cursorBelow"] },
+  { label: "Find", entries: ["find.find", "find.replace", "find.next", "find.previous", "find.listMatches", "-", "find.inFiles"] },
+  { label: "View", entries: ["view.palette", "-", { command: "view.sidebar", label: "Sidebar" }, { command: "view.statusBar", label: "Status Bar" }, { command: "view.minimap", label: "Minimap" }, { command: "view.fileIcons", label: "File Icons" }, "-", { command: "view.wordWrap", label: "Word Wrap" }, { command: "view.lineNumbers", label: "Line Numbers" }, { command: "view.indentGuides", label: "Indent Guides" }, { command: "view.whitespace", label: "Render Whitespace" }, "-", "view.zoomIn", "view.zoomOut", "view.zoomReset", "-", "view.theme", "editor.language", "editor.indentation", "-", { command: "view.fullscreen", label: "Full Screen" }] },
+  { label: "Go", entries: ["go.file", "go.symbol", "go.line", "go.bracket", "-", "bookmarks.toggle", "bookmarks.next", "bookmarks.previous", "bookmarks.list", "bookmarks.clear", "-", "go.nextTab", "go.previousTab", "file.reopenClosed"] },
+  { label: "Help", entries: [{ command: "view.palette", label: "All Commands…" }, "prefs.keybindings", "prefs.settings", "-", "help.checkUpdates", "help.about"] },
 ];

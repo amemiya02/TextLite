@@ -1,5 +1,4 @@
-// Colour themes. Each one is a block of CSS variables in styles/themes.css,
-// selected through <html data-theme="...">.
+// Colour themes. Each one is a block of CSS variables in styles/themes.css.
 
 import { backend } from "./core/backend";
 
@@ -26,19 +25,16 @@ export const themes: Theme[] = [
   { id: "rose-pine-dawn", label: "Rosé Pine Dawn", dark: false },
 ];
 
-const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+const systemDark = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 let active: Theme = themes[0];
 
 export function resolveTheme(setting: string): Theme {
-  if (setting === "auto") return systemDark.matches ? themes[0] : themes[1];
+  if (setting === "auto") return (systemDark?.matches ?? true) ? themes[0] : themes[1];
   return themes.find((t) => t.id === setting) ?? themes[0];
 }
 
-export function currentTheme(): Theme {
-  return active;
-}
+export const currentTheme = (): Theme => active;
 
-/** Applies a theme setting ("auto" or an id) to the document and the window chrome. */
 export function applyTheme(setting: string): Theme {
   active = resolveTheme(setting);
   const root = document.documentElement;
@@ -50,5 +46,5 @@ export function applyTheme(setting: string): Theme {
 }
 
 export function onSystemThemeChange(fn: () => void): void {
-  systemDark.addEventListener("change", fn);
+  systemDark?.addEventListener("change", fn);
 }

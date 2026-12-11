@@ -1,8 +1,8 @@
-// Find in Files: streams results from the backend as they are found.
+// Find in Files: streams results using rAF-batched fragments and event delegation.
 
 import { backend, type SearchMatch, type SearchOptions } from "../core/backend";
 import { runCommand } from "../core/commands";
-import { basename, debounce, dirname, errorMessage, h, icon } from "../core/util";
+import { basename, debounce, dirname, errorMessage, h, icon, iconButton, isPressed, textInput, toggleButton } from "../core/util";
 import { workspace } from "../core/workspace";
 import { confirmDialog, toast } from "./dialogs";
 import { fileIcon } from "./fileIcons";
@@ -13,7 +13,6 @@ const LEAD_CHARS = 18;
 
 export interface SearchView {
   el: HTMLElement;
-  /** Focuses the search box, optionally seeding it. */
   focus(query?: string): void;
 }
 
@@ -21,23 +20,23 @@ export function createSearchView(): SearchView {
   const saved = (workspace.uiState.search ?? {}) as Partial<SearchOptions> & { replace?: string };
   let generation = 0;
   let lastRun: SearchOptions | null = null;
+  let pendingNodes: HTMLElement[] = [];
+  let flushRaf = 0;
+  const hitData = new WeakMap<HTMLElement, { path: string; match: SearchMatch }>();
+  const overflowData = new WeakMap<HTMLElement, { path: string; rest: SearchMatch[] }>();
 
   const queryInput = textInput("Search", saved.query ?? "");
   const replaceInput = textInput("Replace", saved.replace ?? "");
   const includeInput = textInput("Files to include, e.g. *.ts, src/**", (saved.include ?? []).join(", "));
   const excludeInput = textInput("Files to exclude, e.g. *.min.js, dist/**", (saved.exclude ?? []).join(", "));
   const toggles = {
-    caseSensitive: toggle("Aa", "Match Case", !!saved.caseSensitive),
-    wholeWord: toggle("ab", "Match Whole Word", !!saved.wholeWord, "word"),
-    regex: toggle(".*", "Use Regular Expression", !!saved.regex),
+    caseSensitive: toggleButton("Aa", "Match Case", !!saved.caseSensitive, () => void run()),
+    wholeWord: toggleButton("ab", "Match Whole Word", !!saved.wholeWord, () => void run(), "word"),
+    regex: toggleButton(".*", "Use Regular Expression", !!saved.regex, () => void run()),
   };
   const status = h("div", { class: "search-status", "aria-live": "polite" });
   const results = h("div", { class: "search-results" });
-  const replaceButton = h(
-    "button",
-    { class: "icon-button", type: "button", title: "Replace All in Files", "aria-label": "Replace All in Files", onClick: replaceAll },
-    icon("replaceAll"),
-  );
+  const replaceButton = iconButton("replaceAll", "Replace All in Files", replaceAll);
   const empty = h(
     "div",
     { class: "pane-empty" },
@@ -52,81 +51,38 @@ export function createSearchView(): SearchView {
     h("div", { class: "find-field" }, includeInput),
     h("div", { class: "find-field" }, excludeInput),
   );
-  const el = h(
-    "div",
-    { class: "pane search" },
-    h("div", { class: "pane-header" }, h("span", { class: "pane-title" }, "Search")),
-    form,
-    status,
-    results,
-    empty,
-  );
+  const el = h("div", { class: "pane search" }, h("div", { class: "pane-header" }, h("span", { class: "pane-title" }, "Search")), form, status, results, empty);
 
-  function textInput(placeholder: string, value: string): HTMLInputElement {
-    return h("input", {
-      class: "find-input",
-      type: "text",
-      placeholder,
-      value,
-      spellcheck: false,
-      autocomplete: "off",
-      "aria-label": placeholder,
-    });
-  }
+  const globs = (v: string) => v.split(",").map((g) => g.trim()).filter(Boolean);
+  const options = (): SearchOptions => ({
+    query: queryInput.value,
+    regex: isPressed(toggles.regex),
+    caseSensitive: isPressed(toggles.caseSensitive),
+    wholeWord: isPressed(toggles.wholeWord),
+    include: globs(includeInput.value),
+    exclude: globs(excludeInput.value),
+    maxResults: MAX_RESULTS,
+  });
 
-  function toggle(label: string, title: string, on: boolean, extraClass = ""): HTMLButtonElement {
-    const button = h(
-      "button",
-      { class: `toggle-button ${extraClass}`, type: "button", title, "aria-label": title, "aria-pressed": String(on) },
-      label,
-    );
-    button.addEventListener("click", () => {
-      button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));
-      run();
-    });
-    return button;
-  }
-
-  const pressed = (b: HTMLButtonElement) => b.getAttribute("aria-pressed") === "true";
-  const globs = (value: string) =>
-    value
-      .split(",")
-      .map((g) => g.trim())
-      .filter(Boolean);
-
-  function options(): SearchOptions {
-    return {
-      query: queryInput.value,
-      regex: pressed(toggles.regex),
-      caseSensitive: pressed(toggles.caseSensitive),
-      wholeWord: pressed(toggles.wholeWord),
-      include: globs(includeInput.value),
-      exclude: globs(excludeInput.value),
-      maxResults: MAX_RESULTS,
-    };
+  function flushPending(): void {
+    flushRaf = 0;
+    if (!pendingNodes.length) return;
+    const frag = document.createDocumentFragment();
+    for (const node of pendingNodes) frag.append(node);
+    pendingNodes = [];
+    results.append(frag);
   }
 
   function matchRow(path: string, match: SearchMatch): HTMLElement {
-    // The sidebar is narrow: drop most of a long lead-in so the match stays visible.
     const lead =
       match.start > LEAD_CHARS + 6 ? "…" + match.text.slice(match.start - LEAD_CHARS, match.start) : match.text.slice(0, match.start);
     const row = h(
       "div",
       { class: "search-match", role: "button", tabIndex: -1, title: match.text.trim() },
       h("span", { class: "search-line" }, String(match.line)),
-      h(
-        "span",
-        { class: "search-preview" },
-        lead,
-        h("mark", null, match.text.slice(match.start, match.end)),
-        match.text.slice(match.end),
-      ),
+      h("span", { class: "search-preview" }, lead, h("mark", null, match.text.slice(match.start, match.end)), match.text.slice(match.end)),
     );
-    row.addEventListener("click", () => {
-      results.querySelector(".search-match.selected")?.classList.remove("selected");
-      row.classList.add("selected");
-      void workspace.openPath(path, { line: match.line, col: match.col, len: match.len });
-    });
+    hitData.set(row, { path, match });
     return row;
   }
 
@@ -136,9 +92,7 @@ export function createSearchView(): SearchView {
     body.append(...shown.map((m) => matchRow(path, m)));
     if (matches.length > shown.length) {
       const more = h("button", { class: "search-more", type: "button" }, `Show ${matches.length - shown.length} more`);
-      more.addEventListener("click", () => {
-        more.replaceWith(...matches.slice(MATCHES_SHOWN_PER_FILE).map((m) => matchRow(path, m)));
-      });
+      overflowData.set(more, { path, rest: matches.slice(MATCHES_SHOWN_PER_FILE) });
       body.append(more);
     }
     const dir = dirname(rel);
@@ -151,12 +105,41 @@ export function createSearchView(): SearchView {
       dir ? h("span", { class: "search-file-dir" }, dir) : null,
       h("span", { class: "badge" }, String(matches.length)),
     );
-    const group = h("div", { class: "search-group open" }, header, body);
-    header.addEventListener("click", () => {
-      const open = group.classList.toggle("open");
-      header.setAttribute("aria-expanded", String(open));
-    });
-    results.append(group);
+    pendingNodes.push(h("div", { class: "search-group open" }, header, body));
+    if (!flushRaf) flushRaf = requestAnimationFrame(flushPending);
+  }
+
+  // Event delegation: 1 click listener for up to 5,000 results.
+  results.addEventListener("click", (e) => {
+    const target = e.target as HTMLElement;
+    const row = target.closest<HTMLElement>(".search-match");
+    if (row) {
+      const hit = hitData.get(row);
+      if (hit) {
+        results.querySelector(".search-match.selected")?.classList.remove("selected");
+        row.classList.add("selected");
+        void workspace.openPath(hit.path, { line: hit.match.line, col: hit.match.col, len: hit.match.len });
+      }
+      return;
+    }
+    const header = target.closest<HTMLElement>(".search-file");
+    if (header) {
+      const group = header.parentElement!;
+      header.setAttribute("aria-expanded", String(group.classList.toggle("open")));
+      return;
+    }
+    const more = target.closest<HTMLElement>(".search-more");
+    if (more) {
+      const extra = overflowData.get(more);
+      if (extra) more.replaceWith(...extra.rest.map((m) => matchRow(extra.path, m)));
+    }
+  });
+
+  function clearResults(): void {
+    if (flushRaf) cancelAnimationFrame(flushRaf);
+    flushRaf = 0;
+    pendingNodes = [];
+    results.replaceChildren();
   }
 
   async function run(): Promise<void> {
@@ -165,7 +148,7 @@ export function createSearchView(): SearchView {
     workspace.uiState.search = { ...opts, replace: replaceInput.value };
     workspace.touchSession();
     const id = ++generation;
-    results.replaceChildren();
+    clearResults();
     queryInput.classList.remove("invalid");
     if (!folder) return;
     if (!opts.query) {
@@ -182,15 +165,12 @@ export function createSearchView(): SearchView {
         if (event.type === "file") {
           addFile(event.path, event.rel, event.matches);
         } else if (!event.cancelled) {
-          if (event.matches === 0) {
-            status.textContent = "No results found.";
-          } else {
-            const results = `${event.matches.toLocaleString()} result${event.matches === 1 ? "" : "s"}`;
-            const files = `${event.files.toLocaleString()} file${event.files === 1 ? "" : "s"}`;
-            status.textContent =
-              `${results} in ${files} · ${event.elapsedMs} ms` +
-              (event.truncated ? ` · showing the first ${MAX_RESULTS.toLocaleString()}; narrow your search` : "");
-          }
+          flushPending();
+          status.textContent =
+            event.matches === 0
+              ? "No results found."
+              : `${event.matches.toLocaleString()} result${event.matches === 1 ? "" : "s"} in ${event.files.toLocaleString()} file${event.files === 1 ? "" : "s"} · ${event.elapsedMs} ms` +
+                (event.truncated ? ` · showing the first ${MAX_RESULTS.toLocaleString()}; narrow your search` : "");
         }
       });
     } catch (e) {
@@ -211,10 +191,7 @@ export function createSearchView(): SearchView {
       detail:
         "Files are rewritten on disk and this cannot be undone from TextLite." +
         (unsaved ? ` ${unsaved} open file${unsaved === 1 ? " has" : "s have"} unsaved changes that will not be included.` : ""),
-      buttons: [
-        { id: "cancel", label: "Cancel", primary: true },
-        { id: "replace", label: "Replace All", danger: true },
-      ],
+      buttons: [{ id: "cancel", label: "Cancel", primary: true }, { id: "replace", label: "Replace All", danger: true }],
     });
     if (answer !== "replace") return;
     status.textContent = "Replacing…";
@@ -232,7 +209,7 @@ export function createSearchView(): SearchView {
     await run();
   }
 
-  const runSoon = debounce(() => void run(), 250);
+  const runSoon = debounce(() => void run(), 220);
   queryInput.addEventListener("input", runSoon);
   for (const input of [queryInput, includeInput, excludeInput]) {
     input.addEventListener("keydown", (e) => {
@@ -253,22 +230,21 @@ export function createSearchView(): SearchView {
   const syncFolder = () => {
     el.classList.toggle("no-folder", !workspace.folder);
     generation++;
-    results.replaceChildren();
+    clearResults();
     status.textContent = "";
   };
   workspace.events.on("folder", syncFolder);
   syncFolder();
 
-  // Bring back the previous session's search options (results are not re-run).
   workspace.events.on("restored", () => {
-    const state = (workspace.uiState.search ?? {}) as Partial<SearchOptions> & { replace?: string };
-    queryInput.value = state.query ?? "";
-    replaceInput.value = state.replace ?? "";
-    includeInput.value = (state.include ?? []).join(", ");
-    excludeInput.value = (state.exclude ?? []).join(", ");
-    toggles.caseSensitive.setAttribute("aria-pressed", String(!!state.caseSensitive));
-    toggles.wholeWord.setAttribute("aria-pressed", String(!!state.wholeWord));
-    toggles.regex.setAttribute("aria-pressed", String(!!state.regex));
+    const st = (workspace.uiState.search ?? {}) as Partial<SearchOptions> & { replace?: string };
+    queryInput.value = st.query ?? "";
+    replaceInput.value = st.replace ?? "";
+    includeInput.value = (st.include ?? []).join(", ");
+    excludeInput.value = (st.exclude ?? []).join(", ");
+    toggles.caseSensitive.setAttribute("aria-pressed", String(!!st.caseSensitive));
+    toggles.wholeWord.setAttribute("aria-pressed", String(!!st.wholeWord));
+    toggles.regex.setAttribute("aria-pressed", String(!!st.regex));
   });
 
   return {

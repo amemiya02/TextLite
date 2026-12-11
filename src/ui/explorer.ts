@@ -1,8 +1,21 @@
-// File explorer: a lazily loaded tree of the open folder.
+// File explorer: lazily loaded tree with O(1) active/entry lookups and safe descendant renames.
 
 import { backend, type DirEntry } from "../core/backend";
 import { runCommand } from "../core/commands";
-import { basename, dirname, errorMessage, h, icon, isInside, joinPath, normPath, samePath } from "../core/util";
+import {
+  basename,
+  dirname,
+  errorMessage,
+  h,
+  icon,
+  iconButton,
+  isInside,
+  joinPath,
+  normPath,
+  relativeTo,
+  replacePathPrefix,
+  samePath,
+} from "../core/util";
 import { workspace } from "../core/workspace";
 import { confirmDialog, promptDialog, toast } from "./dialogs";
 import { fileIcon, folderIcon } from "./fileIcons";
@@ -25,17 +38,19 @@ export function createExplorer(): Explorer {
   const expanded = new Set<string>();
   const children = new Map<string, DirEntry[]>();
   const rowElements = new Map<string, HTMLElement>();
+  const rowByNorm = new Map<string, HTMLElement>();
+  const entriesByPath = new Map<string, DirEntry>();
   let rows: Row[] = [];
-  let cursor: string | null = null; // keyboard-focused path
+  let cursor: string | null = null;
 
   const title = h("span", { class: "pane-title" });
   const actions = h(
     "div",
     { class: "pane-actions" },
-    actionButton("newFile", "New File", () => createEntry(false, workspace.folder!)),
-    actionButton("newFolder", "New Folder", () => createEntry(true, workspace.folder!)),
-    actionButton("refresh", "Refresh", () => refresh()),
-    actionButton("collapse", "Collapse All", () => {
+    iconButton("newFile", "New File", () => createEntry(false, workspace.folder!)),
+    iconButton("newFolder", "New Folder", () => createEntry(true, workspace.folder!)),
+    iconButton("refresh", "Refresh", () => refresh()),
+    iconButton("collapse", "Collapse All", () => {
       expanded.clear();
       saveExpanded();
       render();
@@ -51,22 +66,18 @@ export function createExplorer(): Explorer {
   );
   const el = h("div", { class: "pane explorer" }, h("div", { class: "pane-header" }, title, actions), tree, empty);
 
-  function actionButton(name: string, label: string, run: () => unknown): HTMLElement {
-    return h("button", { class: "icon-button", type: "button", title: label, "aria-label": label, onClick: run }, icon(name));
-  }
-
-  function saveExpanded(): void {
+  const saveExpanded = () => {
     workspace.uiState.expanded = [...expanded];
     workspace.touchSession();
-  }
+  };
 
-  async function loadDir(path: string): Promise<boolean> {
+  async function loadDir(p: string): Promise<boolean> {
     try {
-      children.set(path, await backend.readDir(path));
+      children.set(p, await backend.readDir(p));
       return true;
     } catch {
-      children.delete(path);
-      expanded.delete(path);
+      children.delete(p);
+      expanded.delete(p);
       return false;
     }
   }
@@ -85,33 +96,36 @@ export function createExplorer(): Explorer {
     title.title = folder ?? "";
     actions.hidden = !folder;
     rowElements.clear();
+    rowByNorm.clear();
+    entriesByPath.clear();
     if (!folder) {
       tree.replaceChildren();
       return;
     }
     rows = [];
     collect(folder, 0, rows);
-    const activePath = workspace.active?.path ?? null;
+    const activeNorm = workspace.active?.path ? normPath(workspace.active.path) : null;
     const fragment = document.createDocumentFragment();
     for (const { entry, depth } of rows) {
       const open = entry.isDir && expanded.has(entry.path);
+      const norm = normPath(entry.path);
       const row = h(
         "div",
         {
-          class: `tree-row${entry.isDir ? " dir" : ""}${open ? " open" : ""}`,
+          class: `tree-row${entry.isDir ? " dir" : ""}${open ? " open" : ""}${norm === activeNorm ? " active" : ""}${entry.path === cursor ? " cursor" : ""}`,
           role: "treeitem",
           title: entry.path,
           dataset: { path: entry.path },
-          style: `padding-left:${8 + depth * 14}px`,
+          style: `padding-left:${10 + depth * 14}px`,
         },
         h("span", { class: "tree-twist" }, entry.isDir ? icon("chevron", 14) : null),
         entry.isDir ? folderIcon(open) : fileIcon(entry.name),
         h("span", { class: "tree-name" }, entry.name),
       );
       if (entry.isDir) row.setAttribute("aria-expanded", String(open));
-      if (samePath(entry.path, activePath)) row.classList.add("active");
-      if (entry.path === cursor) row.classList.add("cursor");
       rowElements.set(entry.path, row);
+      rowByNorm.set(norm, row);
+      entriesByPath.set(entry.path, entry);
       fragment.append(row);
     }
     tree.replaceChildren(fragment);
@@ -119,21 +133,18 @@ export function createExplorer(): Explorer {
 
   function markActive(): void {
     tree.querySelector(".tree-row.active")?.classList.remove("active");
-    const path = workspace.active?.path;
-    if (!path) return;
-    for (const [rowPath, row] of rowElements) {
-      if (samePath(rowPath, path)) {
-        row.classList.add("active");
-        row.scrollIntoView({ block: "nearest" });
-        break;
-      }
+    const p = workspace.active?.path;
+    const row = p ? rowByNorm.get(normPath(p)) : null;
+    if (row) {
+      row.classList.add("active");
+      row.scrollIntoView({ block: "nearest" });
     }
   }
 
-  function setCursor(path: string | null): void {
+  function setCursor(p: string | null): void {
     if (cursor) rowElements.get(cursor)?.classList.remove("cursor");
-    cursor = path;
-    const row = path ? rowElements.get(path) : null;
+    cursor = p;
+    const row = p ? rowElements.get(p) : null;
     row?.classList.add("cursor");
     row?.scrollIntoView({ block: "nearest" });
   }
@@ -159,15 +170,10 @@ export function createExplorer(): Explorer {
     else void workspace.openPath(entry.path);
   }
 
-  /** Re-reads every visible folder; cheap enough to run on window focus. */
   async function refresh(): Promise<void> {
     const folder = workspace.folder;
-    if (!folder) {
-      render();
-      return;
-    }
-    const dirs = [folder, ...expanded];
-    await Promise.all(dirs.map(loadDir));
+    if (!folder) return render();
+    await Promise.all([folder, ...expanded].map(loadDir));
     if (!children.has(folder)) {
       toast(`The folder ${folder} is no longer available.`, { type: "warning" });
       await workspace.setFolder(null);
@@ -175,8 +181,6 @@ export function createExplorer(): Explorer {
     }
     if (workspace.folder === folder) render();
   }
-
-  // ---- file operations ---------------------------------------------------------
 
   function validateName(name: string): string | null {
     if (INVALID_NAME.test(name)) return 'A name cannot contain \\ / : * ? " < > |';
@@ -192,19 +196,19 @@ export function createExplorer(): Explorer {
       validate: validateName,
     });
     if (!name) return;
-    const path = joinPath(parent, name);
+    const p = joinPath(parent, name);
     try {
-      if (isDir) await backend.createDir(path);
-      else await backend.createFile(path);
+      if (isDir) await backend.createDir(p);
+      else await backend.createFile(p);
     } catch (e) {
       toast(errorMessage(e), { type: "error" });
       return;
     }
     if (!samePath(parent, workspace.folder)) expanded.add(parent);
     await refresh();
-    setCursor(path);
+    setCursor(p);
     void workspace.refreshFileIndex();
-    if (!isDir) await workspace.openPath(path);
+    if (!isDir) await workspace.openPath(p);
   }
 
   async function rename(entry: DirEntry): Promise<void> {
@@ -223,7 +227,14 @@ export function createExplorer(): Explorer {
       toast(errorMessage(e), { type: "error" });
       return;
     }
-    if (expanded.delete(entry.path)) expanded.add(target);
+    // Rewrite expanded state for the renamed folder AND all expanded descendants.
+    for (const p of [...expanded]) {
+      const moved = replacePathPrefix(p, entry.path, target);
+      if (moved !== p) {
+        expanded.delete(p);
+        expanded.add(moved);
+      }
+    }
     workspace.pathRenamed(entry.path, target);
     await refresh();
     setCursor(target);
@@ -236,10 +247,7 @@ export function createExplorer(): Explorer {
       message: entry.isDir
         ? `The folder “${entry.name}” and everything in it will be moved to the trash.`
         : `“${entry.name}” will be moved to the trash.`,
-      buttons: [
-        { id: "delete", label: "Move to Trash", danger: true, primary: true },
-        { id: "cancel", label: "Cancel" },
-      ],
+      buttons: [{ id: "delete", label: "Move to Trash", danger: true, primary: true }, { id: "cancel", label: "Cancel" }],
     });
     if (answer !== "delete") return;
     try {
@@ -248,7 +256,7 @@ export function createExplorer(): Explorer {
       toast(errorMessage(e), { type: "error" });
       return;
     }
-    expanded.delete(entry.path);
+    for (const p of [...expanded]) if (isInside(p, entry.path)) expanded.delete(p);
     await refresh();
     void workspace.refreshFileIndex();
     void workspace.checkDisk();
@@ -264,30 +272,21 @@ export function createExplorer(): Explorer {
     ];
     if (entry) {
       items.push(
-        "separator",
+        "-",
         { label: "Rename…", key: "F2", run: () => rename(entry) },
         { label: "Delete", key: "Delete", danger: true, run: () => remove(entry) },
-        "separator",
+        "-",
         { label: "Copy Path", run: () => backend.writeClipboard(entry.path) },
-        {
-          label: "Copy Relative Path",
-          run: () => backend.writeClipboard(entry.path.slice(folder.length).replace(/^[\\/]/, "")),
-        },
+        { label: "Copy Relative Path", run: () => backend.writeClipboard(relativeTo(entry.path, folder)) },
       );
     }
-    items.push("separator", {
-      label: "Reveal in File Manager",
-      run: () => backend.reveal(entry?.path ?? folder),
-      disabled: !backend.native,
-    });
+    items.push("-", { label: "Reveal in File Manager", run: () => backend.reveal(entry?.path ?? folder), disabled: !backend.native });
     openMenu(items, { x, y });
   }
 
-  // ---- events -------------------------------------------------------------------
-
   const entryOf = (target: EventTarget | null): DirEntry | null => {
-    const path = (target as HTMLElement | null)?.closest<HTMLElement>(".tree-row")?.dataset.path;
-    return rows.find((r) => r.entry.path === path)?.entry ?? null;
+    const p = (target as HTMLElement | null)?.closest<HTMLElement>(".tree-row")?.dataset.path;
+    return p ? (entriesByPath.get(p) ?? null) : null;
   };
 
   tree.addEventListener("click", (e) => {
@@ -315,9 +314,8 @@ export function createExplorer(): Explorer {
     } else if (e.key === "ArrowLeft" && current) {
       if (current.isDir && expanded.has(current.path)) void toggle(current, false);
       else {
-        const parent = normPath(dirname(current.path));
-        const parentRow = rows.find((r) => normPath(r.entry.path) === parent);
-        if (parentRow) setCursor(parentRow.entry.path);
+        const parentRow = rowByNorm.get(normPath(dirname(current.path)));
+        if (parentRow?.dataset.path) setCursor(parentRow.dataset.path);
       }
     } else if (e.key === "F2" && current) void rename(current);
     else if (e.key === "Delete" && current) void remove(current);
@@ -328,7 +326,6 @@ export function createExplorer(): Explorer {
     }
   });
 
-  /** Expanded folders remembered from the last session, limited to the current root. */
   function restoreExpanded(): void {
     expanded.clear();
     const saved = workspace.uiState.expanded;

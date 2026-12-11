@@ -1,4 +1,4 @@
-// Builds the window: menu bar, sidebar (explorer / search), tabs, editor, status bar.
+// Window shell: menu bar, collapsible sidebar (explorer / search), tabs, editor, status bar.
 
 import type { UiApi } from "../appCommands";
 import { commandKey, getCommand, keyLabel } from "../core/commands";
@@ -26,31 +26,44 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
   const search = createSearchView();
   const views: Record<SidebarView, HTMLElement> = { explorer: explorer.el, search: search.el };
   const switches: Record<SidebarView, HTMLButtonElement> = {
-    explorer: switchButton("explorer", "files"),
-    search: switchButton("search", "search"),
+    explorer: h("button", { class: "sidebar-switch-button", type: "button", onClick: () => pickView("explorer") }, icon("files")),
+    search: h("button", { class: "sidebar-switch-button", type: "button", onClick: () => pickView("search") }, icon("search")),
   };
   let currentView: SidebarView = workspace.uiState.sidebarView === "search" ? "search" : "explorer";
 
-  function switchButton(view: SidebarView, iconName: string): HTMLButtonElement {
-    return h("button", { class: "sidebar-switch-button", type: "button", onClick: () => pickView(view) }, icon(iconName));
-  }
+  const toggle = h(
+    "button",
+    { class: "sidebar-switch-button sidebar-toggle", type: "button", onClick: () => settings.toggle("showSidebar") },
+    icon("sidebar"),
+  );
 
-  /** Button titles name the shortcut, which the user can change. */
   function syncTitles(): void {
-    const titled: [HTMLButtonElement, string, string][] = [
+    const items: [HTMLButtonElement, string, string][] = [
       [switches.explorer, "Explorer", "view.explorer"],
       [switches.search, "Search in Files", "find.inFiles"],
       [toggle, "Toggle Sidebar", "view.sidebar"],
     ];
-    for (const [button, text, command] of titled) {
-      const key = keyLabel(commandKey(getCommand(command)));
-      const title = key ? `${text} (${key})` : text;
-      button.title = title;
-      button.setAttribute("aria-label", title);
+    for (const [btn, text, cmd] of items) {
+      const k = keyLabel(commandKey(getCommand(cmd)));
+      const t = k ? `${text} (${k})` : text;
+      btn.title = t;
+      btn.setAttribute("aria-label", t);
     }
   }
 
-  /** A click on a view's button opens it; a click on the open one collapses the sidebar. */
+  function syncPressed(): void {
+    const open = settings.get("showSidebar");
+    for (const key of Object.keys(views) as SidebarView[]) switches[key].setAttribute("aria-pressed", String(open && key === currentView));
+  }
+
+  function showView(view: SidebarView): void {
+    currentView = view;
+    for (const key of Object.keys(views) as SidebarView[]) views[key].hidden = key !== view;
+    syncPressed();
+    workspace.uiState.sidebarView = view;
+    workspace.touchSession();
+  }
+
   function pickView(view: SidebarView): void {
     if (!settings.get("showSidebar")) {
       showView(view);
@@ -62,47 +75,19 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
     }
   }
 
-  function showView(view: SidebarView): void {
-    currentView = view;
-    for (const key of Object.keys(views) as SidebarView[]) views[key].hidden = key !== view;
-    syncPressed();
-    workspace.uiState.sidebarView = view;
-    workspace.touchSession();
-  }
-
-  /** A view's button reads as pressed only while that view is actually on screen. */
-  function syncPressed(): void {
-    const open = settings.get("showSidebar");
-    for (const key of Object.keys(views) as SidebarView[]) {
-      switches[key].setAttribute("aria-pressed", String(open && key === currentView));
-    }
-  }
-
-  const toggle = h(
-    "button",
-    { class: "sidebar-switch-button sidebar-toggle", type: "button", onClick: () => settings.toggle("showSidebar") },
-    icon("sidebar"),
-  );
   syncTitles();
-  const switchBar = h(
-    "div",
-    { class: "sidebar-switch", role: "toolbar", "aria-label": "Sidebar views" },
-    switches.explorer,
-    switches.search,
-    toggle,
-  );
+  const switchBar = h("div", { class: "sidebar-switch", role: "toolbar", "aria-label": "Sidebar views" }, switches.explorer, switches.search, toggle);
+
   const syncCollapsed = () => {
     const open = settings.get("showSidebar");
     toggle.setAttribute("aria-expanded", String(open));
     switchBar.setAttribute("aria-orientation", open ? "horizontal" : "vertical");
     syncPressed();
-    // Keyboard focus must not be left inside a view that is about to disappear.
     const focused = document.activeElement;
     if (!open && focused && (explorer.el.contains(focused) || search.el.contains(focused))) {
       if (workspace.active) workspace.view.focus();
       else toggle.focus();
     }
-    // Collapsed, the views are out of the tab order as well as out of sight.
     explorer.el.inert = !open;
     search.el.inert = !open;
   };
@@ -114,16 +99,10 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
 
   const sidebar = h("aside", { class: "sidebar" }, switchBar, explorer.el, search.el);
   const resizer = h("div", { class: "sidebar-resizer", role: "separator", "aria-orientation": "vertical" });
-  const content = h(
-    "main",
-    { class: "content" },
-    createTabs(),
-    h("div", { class: "editor-area" }, editorHost, createWelcome()),
-  );
+  const content = h("main", { class: "content" }, createTabs(), h("div", { class: "editor-area" }, editorHost, createWelcome()));
   root.append(createMenuBar(menus), h("div", { class: "main" }, sidebar, resizer, content), createStatusBar());
   showView(currentView);
 
-  // Drag to resize; the width is committed to settings when the drag ends.
   resizer.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -131,8 +110,9 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
     resizer.classList.add("active");
     sidebar.classList.add("resizing");
     let width = settings.get("sidebarWidth");
+    const left = sidebar.getBoundingClientRect().left;
     const move = (ev: PointerEvent) => {
-      width = clamp(ev.clientX - sidebar.getBoundingClientRect().left, 150, Math.min(700, window.innerWidth - 200));
+      width = clamp(ev.clientX - left, 150, Math.min(700, window.innerWidth - 200));
       document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
     };
     const up = () => {
@@ -147,12 +127,7 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
   });
   resizer.addEventListener("dblclick", () => settings.set({ sidebarWidth: 250 }));
 
-  // The session may select a different sidebar view once it has loaded.
-  workspace.events.on("restored", () => {
-    if (workspace.uiState.sidebarView === "search") showView("search");
-  });
-
-  // A folder opened while the sidebar is collapsed would otherwise load out of sight.
+  workspace.events.on("restored", () => { if (workspace.uiState.sidebarView === "search") showView("search"); });
   workspace.events.on("folderOpened", () => {
     if (settings.get("showSidebar")) return;
     showView("explorer");

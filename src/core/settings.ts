@@ -4,16 +4,13 @@ import { backend } from "./backend";
 import { clamp, debounce, Emitter } from "./util";
 
 export interface Settings {
-  /** "auto" follows the system; otherwise a theme id from themes.ts. */
   theme: string;
   fontFamily: string;
   fontSize: number;
   lineHeight: number;
-  /** Programming ligatures (=> rendered as an arrow, etc.) when the font has them. */
   fontLigatures: boolean;
   tabSize: number;
   insertSpaces: boolean;
-  /** Guess tab size / spaces from each file's content. */
   detectIndentation: boolean;
   wordWrap: boolean;
   lineNumbers: boolean;
@@ -28,22 +25,14 @@ export interface Settings {
   autoSaveDelay: number;
   trimTrailingWhitespace: boolean;
   insertFinalNewline: boolean;
-  /** Line ending for new files: "auto" uses the platform default. */
   defaultEol: "auto" | "lf" | "crlf";
-  /** Keep unsaved changes across restarts instead of prompting on exit. */
   hotExit: boolean;
-  /** Look for a new version shortly after startup. */
   checkForUpdates: boolean;
   showSidebar: boolean;
   sidebarWidth: number;
   showStatusBar: boolean;
   showMenuBar: boolean;
-  /** File-type icons in the explorer, the tabs and the file pickers. */
   fileIcons: boolean;
-  /**
-   * Shortcut overrides: command id -> key combination such as "Ctrl+Shift+K".
-   * An empty string removes the command's shortcut.
-   */
   keybindings: Record<string, string>;
 }
 
@@ -96,12 +85,12 @@ const ENUMS: Partial<Record<keyof Settings, readonly string[]>> = {
   defaultEol: ["auto", "lf", "crlf"],
 };
 
-const MAX_MAP_ENTRIES = 500;
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-/** Keeps the string-valued entries of a JSON object, in a stable key order. */
 function stringMap(input: Record<string, unknown>): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const name of Object.keys(input).sort().slice(0, MAX_MAP_ENTRIES)) {
+  for (const name of Object.keys(input).sort().slice(0, 500)) {
+    if (UNSAFE_KEYS.has(name)) continue;
     const value = input[name];
     if (typeof value === "string" && value.length <= 80) out[name] = value.trim();
   }
@@ -109,11 +98,11 @@ function stringMap(input: Record<string, unknown>): Record<string, string> {
 }
 
 const same = (a: unknown, b: unknown) =>
-  a === b || (typeof a === "object" && typeof b === "object" && JSON.stringify(a) === JSON.stringify(b));
+  a === b || (a != null && b != null && typeof a === "object" && typeof b === "object" && JSON.stringify(a) === JSON.stringify(b));
 
-/** Returns a complete, valid Settings object; unknown keys and bad values are dropped. */
+/** Returns a complete, valid Settings object (never sharing mutable refs with `defaults`). */
 export function sanitize(input: unknown): Settings {
-  const out: Record<string, unknown> = { ...defaults };
+  const out: Record<string, unknown> = { ...defaults, keybindings: {} };
   if (input && typeof input === "object") {
     for (const key of Object.keys(defaults) as (keyof Settings)[]) {
       const value = (input as Record<string, unknown>)[key];
@@ -121,16 +110,13 @@ export function sanitize(input: unknown): Settings {
       if (typeof value !== typeof fallback) continue;
       if (typeof fallback === "object") {
         if (value && !Array.isArray(value)) out[key] = stringMap(value as Record<string, unknown>);
-        continue;
-      }
-      if (typeof value === "number") {
+      } else if (typeof value === "number") {
         if (!Number.isFinite(value)) continue;
         const range = RANGES[key];
         out[key] = range ? clamp(value, range[0], range[1]) : value;
       } else if (typeof value === "string") {
         const allowed = ENUMS[key];
-        if (allowed && !allowed.includes(value)) continue;
-        if (!value.trim()) continue;
+        if ((allowed && !allowed.includes(value)) || !value.trim()) continue;
         out[key] = value;
       } else {
         out[key] = value;
@@ -143,7 +129,7 @@ export function sanitize(input: unknown): Settings {
 const STATE_KEY = "settings.json";
 
 class SettingsStore {
-  private current: Settings = { ...defaults };
+  private current: Settings = { ...defaults, keybindings: {} };
   private readonly events = new Emitter<{ change: (keyof Settings)[] }>();
   private readonly persist = debounce(() => {
     void backend.saveState(STATE_KEY, JSON.stringify(this.current, null, 2)).catch(console.error);
@@ -174,7 +160,6 @@ class SettingsStore {
     this.set({ [key]: !this.current[key] } as Partial<Settings>);
   }
 
-  /** Replaces all settings (e.g. from the edited Settings.json). */
   replace(next: unknown): void {
     const clean = sanitize(next);
     const changed = (Object.keys(defaults) as (keyof Settings)[]).filter((k) => !same(clean[k], this.current[k]));

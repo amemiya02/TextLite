@@ -10,6 +10,7 @@ import { workspace } from "./core/workspace";
 import { applyTheme, onSystemThemeChange } from "./themes";
 import { checkForUpdates } from "./updater";
 import { toast } from "./ui/dialogs";
+import { loadFileIcons } from "./ui/fileIcons";
 import { createLayout, type Layout } from "./ui/layout";
 import { menuOpen } from "./ui/menu";
 
@@ -72,6 +73,7 @@ async function start(): Promise<void> {
   });
 
   layout = createLayout(document.getElementById("app")!, menuDefinitions);
+  void loadFileIcons();
   applySettings();
   settings.onChange(applySettings);
   onSystemThemeChange(() => {
