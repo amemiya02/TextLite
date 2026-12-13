@@ -4,6 +4,15 @@ All notable changes to TextLite are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-13
+
+### Changed
+
+- **Redesigned app icon (Split-Caret TL)**:
+  - Replaced the rounded pill-stroke gradient icon with a crisp flat geometric `TL` monogram featuring a 45° negative-space light slice between the `T` stem and the angled amber caret (`#4F56E5` continuous-curvature squircle tile, `#FFFFFF` `T`, `#FFB42E` caret).
+  - Eliminated gradients, radial highlight glow, fake drop shadow, and the anti-aliased edge bleed from overlapping rectangles so the mark reads cleanly in monochrome and at 16 px.
+  - Added a dedicated small-size optimized browser favicon in `public/icon.svg` and regenerated all Windows, macOS, and Store icon assets under `src-tauri/icons/`.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added
@@ -137,6 +146,7 @@ First public release.
 - Single-instance behaviour and file associations for common text formats.
 - Windows x64 installers (NSIS setup program and MSI).
 
+[0.3.1]: https://github.com/amemiya02/TextLite/releases/tag/v0.3.1
 [0.3.0]: https://github.com/amemiya02/TextLite/releases/tag/v0.3.0
 [0.2.1]: https://github.com/amemiya02/TextLite/releases/tag/v0.2.1
 [0.2.0]: https://github.com/amemiya02/TextLite/releases/tag/v0.2.0

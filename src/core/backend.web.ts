@@ -209,13 +209,13 @@ export function createWebBackend(): Backend {
       }
       return { files: fileCount, replacements, errors: [] };
     },
-    appInfo: async () => ({ version: "0.3.0", os: "browser", arch: "preview", debug: true }),
+    appInfo: async () => ({ version: "0.3.1", os: "browser", arch: "preview", debug: true }),
     async checkForUpdate() {
       const version = localStorage.getItem("textlite:mock-update");
       if (!version) return null;
       return {
         version,
-        currentVersion: "0.3.0",
+        currentVersion: "0.3.1",
         notes: "",
         async download(onProgress) {
           for (let downloaded = 0; downloaded <= 4_000_000; downloaded += 500_000) {
