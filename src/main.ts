@@ -55,6 +55,7 @@ async function start(): Promise<void> {
   registerAppCommands({
     showSidebar: (view) => layout.showSidebar(view),
     focusSearch: (query) => layout.focusSearch(query),
+    preview: () => layout.preview(),
   });
   // The user's shortcuts go in before anything shows a shortcut, and again
   // whenever they change. A bad entry is reported, never fatal.
@@ -70,6 +71,7 @@ async function start(): Promise<void> {
   applyKeybindings(false);
   settings.onChange((changed) => {
     if (changed.includes("keybindings")) applyKeybindings(true);
+    if (changed.includes("editorConfig")) void workspace.refreshEditorConfig();
   });
 
   layout = createLayout(document.getElementById("app")!, menuDefinitions);
@@ -91,6 +93,13 @@ async function start(): Promise<void> {
   // The native context menu only makes sense in plain text fields.
   window.addEventListener("contextmenu", (e) => {
     if (!(e.target as HTMLElement).closest?.("input, textarea")) e.preventDefault();
+  });
+
+  // The side buttons of a mouse go back and forward, as in a browser.
+  window.addEventListener("mouseup", (e) => {
+    if (e.button !== 3 && e.button !== 4) return;
+    e.preventDefault();
+    void runCommand(e.button === 3 ? "go.back" : "go.forward");
   });
 
   workspace.events.on("active", updateTitle);

@@ -1,5 +1,6 @@
 // Command registry and global keyboard shortcuts.
 
+import { recordCommand } from "../editor/macros";
 import { modalOpen, toast } from "../ui/dialogs";
 import { backend } from "./backend";
 import { errorMessage, isMac } from "./util";
@@ -12,6 +13,8 @@ export interface Command {
   altKeys?: string[];
   keyHint?: string;
   when?: "editor";
+  /** Works on the text of the editor, so it can be part of a macro. */
+  macro?: boolean;
   run: () => unknown;
   checked?: () => boolean;
   enabled?: () => boolean;
@@ -70,15 +73,19 @@ export function commandKey(command: Command | undefined): string | undefined {
   return command.keyHint && !keymap.has(command.keyHint) ? command.keyHint : undefined;
 }
 
-export async function runCommand(id: string): Promise<void> {
+/** Resolves to false if the command failed; the user has been told then. */
+export async function runCommand(id: string): Promise<boolean> {
   const c = commands.get(id);
-  if (!c) return console.warn(`Unknown command: ${id}`);
-  if (c.enabled && !c.enabled()) return;
+  if (!c) console.warn(`Unknown command: ${id}`);
+  if (!c || (c.enabled && !c.enabled())) return true;
+  if (c.macro) recordCommand(id);
   try {
     await c.run();
+    return true;
   } catch (e) {
     console.error(`Command ${id} failed`, e);
     toast(`${c.title} failed: ${errorMessage(e)}`, { type: "error" });
+    return false;
   }
 }
 

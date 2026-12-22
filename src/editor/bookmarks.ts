@@ -108,6 +108,8 @@ export const bookmarkLines = (state: EditorState): number[] =>
 export const bookmarksChanged = (a: EditorState, b: EditorState): boolean =>
   a.field(bookmarkField, false) !== b.field(bookmarkField, false);
 
+export const isBookmarkEffect = (effect: StateEffect<unknown>): boolean => effect.is(setBookmarks);
+
 export const withBookmarks = (lines: number[]): StateEffect<number[]> => setBookmarks.of(lines);
 
 export function toggleBookmark(view: EditorView): boolean {

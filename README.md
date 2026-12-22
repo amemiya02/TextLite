@@ -79,11 +79,19 @@ Notes for macOS:
 - Multiple cursors: `Ctrl+D`, `Ctrl+Shift+L`, `Ctrl+Alt+↑/↓`, and `Alt`+drag for column selection.
 - Find and replace with regex, whole-word and case options, and a live match count. Limit a
   search or a replace to the selected text, or list every match in the file and jump to one.
+- **Split editor.** Work in two files side by side or one above the other, or see two places of
+  the same file at once; both sides share its text and undo history.
+- **Macros.** Record what you type and do (`Ctrl+Shift+R`), then replay it once, a number of times,
+  or until the end of the file. One undo takes the whole run back.
 - Bookmarks: mark lines, cycle through them, and find them still there after a restart.
 - Code folding, bracket matching, auto-closing brackets, indent guides, and a minimap.
+- Format or minify JSON without changing how its numbers and strings are written.
 - Word completion, comment toggling, and line operations: move, duplicate, join, sort, remove
   duplicates, change case.
 - Indentation is detected per file, and can be converted between tabs and spaces.
+- **EditorConfig.** `.editorconfig` files set indentation, trailing whitespace and the final
+  newline; new files also take their encoding and line endings from them. Existing files are never
+  converted. Turn it off with `"editorConfig": false`.
 
 ### Files
 
@@ -93,6 +101,8 @@ Notes for macOS:
 - Saves are atomic. A save that would lose characters in the target encoding is refused instead
   of corrupting the file.
 - Files changed by another program reload automatically, or ask first if you have unsaved changes.
+  Only the part that changed is replaced, and with the cursor at the end the view follows a
+  growing log.
 - Large files open in a reduced mode (no highlighting or minimap) and stay responsive.
 
 ### Workflow
@@ -102,6 +112,11 @@ Notes for macOS:
 - **Go to File** (`Ctrl+P`) with fuzzy matching and `file:line` jumps.
 - **Go to Symbol** (`Ctrl+R`, or `@` in the palette): functions, classes, headings and sections
   of the current file, for about 60 languages, with a live preview as you move through the list.
+- **Back and Forward** (`Alt+←/→`, or the side buttons of the mouse) return to the places you
+  came from, across files.
+- **Markdown preview** (`Ctrl+Shift+V`) beside the editor: updates as you type, scrolls along, and
+  shows tables, task lists, highlighted code and local pictures. It runs no scripts and loads
+  nothing from the network. Double-click a paragraph to jump to its source.
 - **Find in Files** and **Replace in Files**: multi-threaded, `.gitignore`-aware, streamed
   results, include and exclude globs.
 - **Command palette** (`Ctrl+Shift+P`) for every action.
@@ -154,6 +169,10 @@ The table shows the Windows and Linux bindings. On macOS, `Cmd` generally takes 
 | Save / save as | `Ctrl+S` / `Ctrl+Shift+S` |
 | Close tab / reopen closed tab | `Ctrl+W` / `Ctrl+Shift+T` |
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Split editor / focus other pane | `Ctrl+\` / `F6` |
+| Back / forward | `Alt+←` / `Alt+→` |
+| Markdown preview | `Ctrl+Shift+V` |
+| Record or stop a macro / play it | `Ctrl+Shift+R` / `Ctrl+Shift+M` |
 | Jump to tab 1–9 | `Alt+1` … `Alt+9` |
 | Find / replace | `Ctrl+F` / `Ctrl+H` |
 | Find in selection / list all matches (in the find bar) | `Alt+L` / `Alt+A` |
@@ -208,13 +227,16 @@ The macOS disk image is built by the **macOS build** workflow in `.github/workfl
 ### Tests
 
 ```sh
-cd src-tauri && cargo test          # encoding and search unit tests
+npm test                            # editor, workspace and interface tests
+cd src-tauri && cargo test          # encoding, search and file unit tests
 node scripts/smoke-native.mjs       # Windows: end-to-end test of the built app
 ```
 
 The smoke test launches the real executable and drives it through file I/O, encodings, search,
-replace, hot exit and session restore. It resets TextLite's saved session, so run it on a
-development machine.
+replace, split editing, macros, the Markdown preview, hot exit and session restore. It resets the
+saved session of the app it tests. To leave an installed TextLite alone, build with another
+identifier (`npx tauri build --no-bundle --config <file>`, where the file holds
+`{"identifier": "dev.textlite.editor.test"}`) and set `TEXTLITE_APP_ID` to the same value.
 
 `npm run dev` serves the UI alone in a browser with an in-memory file system, which is handy for
 working on the interface.
@@ -226,11 +248,12 @@ working on the interface.
 
 ```
 src/                 UI (TypeScript, no framework)
-  core/              backend bridge, workspace (documents, session), settings, commands
+  core/              backend bridge, workspace (documents, panes, session), settings, commands,
+                     EditorConfig, back/forward history
   updater.ts         update check, download and install
-  editor/            CodeMirror setup, find bar, bookmarks, symbols, language detection,
-                     text commands
-  ui/                tabs, explorer, search view, palette, menus, dialogs, status bar,
+  editor/            CodeMirror setup, find bar, bookmarks, symbols, macros, Markdown renderer,
+                     language detection, text commands
+  ui/                editor panes, Markdown preview, tabs, explorer, search view, palette, menus, dialogs, status bar,
                      keyboard-shortcut editor, file-type icons
   styles/            app chrome and colour themes (CSS variables)
 src-tauri/src/       Rust backend
@@ -241,11 +264,9 @@ src-tauri/src/       Rust backend
 
 ## Roadmap
 
-Not in v0.1.0:
+Not there yet:
 
-- Split editors
 - A plugin system
-- Macro recording
 - Language-server features (go to definition, diagnostics)
 - Packaged Linux builds; in-app updates on macOS; code-signed and notarized installers
 
@@ -256,7 +277,7 @@ Windows) is higher than that of Notepad++ or Sublime Text.
 
 Bug reports and pull requests are welcome. Please open an
 [issue](https://github.com/amemiya02/TextLite/issues) first for anything larger than a small
-fix, and run `npx tsc --noEmit` and `cargo test` before sending a change.
+fix, and run `npx tsc --noEmit`, `npm test` and `cargo test` before sending a change.
 
 ## Acknowledgements
 

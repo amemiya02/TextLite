@@ -6,7 +6,9 @@ import { settings } from "../core/settings";
 import { clamp, h, icon } from "../core/util";
 import { workspace } from "../core/workspace";
 import { createExplorer, type Explorer } from "./explorer";
+import { createMarkdownPreview } from "./markdownPreview";
 import { createMenuBar, type MenuDefinition } from "./menubar";
+import { createEditorPanes } from "./panes";
 import { createSearchView } from "./searchView";
 import { createStatusBar } from "./statusbar";
 import { createTabs } from "./tabs";
@@ -19,8 +21,8 @@ export interface Layout extends UiApi {
 }
 
 export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout {
-  const editorHost = h("div", { class: "editor-host" });
-  workspace.init(editorHost);
+  const panes = createEditorPanes();
+  const preview = createMarkdownPreview();
 
   const explorer = createExplorer();
   const search = createSearchView();
@@ -99,7 +101,7 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
 
   const sidebar = h("aside", { class: "sidebar" }, switchBar, explorer.el, search.el);
   const resizer = h("div", { class: "sidebar-resizer", role: "separator", "aria-orientation": "vertical" });
-  const content = h("main", { class: "content" }, createTabs(), h("div", { class: "editor-area" }, editorHost, createWelcome()));
+  const content = h("main", { class: "content" }, createTabs(), h("div", { class: "editor-area" }, panes, ...preview.elements, createWelcome()));
   root.append(createMenuBar(menus), h("div", { class: "main" }, sidebar, resizer, content), createStatusBar());
   showView(currentView);
 
@@ -136,6 +138,7 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
 
   return {
     explorer,
+    preview: () => preview,
     showSidebar(view) {
       if (!settings.get("showSidebar")) settings.set({ showSidebar: true });
       showView(view);

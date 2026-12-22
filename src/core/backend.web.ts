@@ -72,6 +72,10 @@ export function createWebBackend(): Backend {
       files.set(p, { text, mtime: Date.now() });
       return statOf(p)!;
     },
+    async readImage(p) {
+      const f = files.get(p);
+      return f && p.endsWith(".svg") ? new Blob([f.text], { type: "image/svg+xml" }) : null;
+    },
     async statFiles(paths) {
       return paths.map(statOf);
     },

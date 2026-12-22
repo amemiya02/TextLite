@@ -88,6 +88,8 @@ export interface Backend {
 
   readFile(path: string, encoding?: string): Promise<OpenedFile>;
   writeFile(path: string, text: string, encoding: string, bom: boolean): Promise<FileStat>;
+  /** A picture for the Markdown preview, or null when the file is not one. */
+  readImage(path: string): Promise<Blob | null>;
   statFiles(paths: string[]): Promise<(FileStat | null)[]>;
 
   readDir(path: string): Promise<DirEntry[]>;

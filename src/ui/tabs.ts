@@ -46,6 +46,8 @@ export function createTabs(): HTMLElement {
           { label: "Close to the Right", run: () => workspace.closeMany(workspace.docs.slice(index + 1)), disabled: index === workspace.docs.length - 1 },
           { label: "Close Saved", run: () => workspace.closeMany(workspace.docs.filter((d) => !d.dirty)) },
           "-",
+          { label: "Show in Other Pane", run: () => workspace.openBeside(doc) },
+          "-",
           { label: "Copy Path", run: () => backend.writeClipboard(doc.path!), disabled: !doc.path },
           { label: "Reveal in File Manager", run: () => backend.reveal(doc.path!), disabled: !doc.path || !backend.native },
         ],
@@ -67,6 +69,7 @@ export function createTabs(): HTMLElement {
       if (label.textContent !== doc.name) label.textContent = doc.name;
       el.title = tabTitle(doc);
       el.classList.toggle("active", doc === workspace.active);
+      el.classList.toggle("visible", doc !== workspace.active && workspace.panes.some((p) => p.doc === doc));
       el.classList.toggle("dirty", doc.dirty);
       el.classList.toggle("missing", doc.missing);
       el.setAttribute("aria-selected", String(doc === workspace.active));
@@ -135,6 +138,7 @@ export function createTabs(): HTMLElement {
     (workspace.active && elements.get(workspace.active.id))?.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
   workspace.events.on("doc", render);
+  workspace.events.on("panes", render);
   render();
   return root;
 }

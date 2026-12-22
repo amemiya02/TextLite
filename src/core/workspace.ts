@@ -1,15 +1,28 @@
-// Workspace: owns open documents, the shared EditorView, project folder,
+// Workspace: owns open documents, the editor panes that show them, project folder,
 // hot-exit backups, session persistence, and the indexed project file list.
 
-import { EditorSelection, Text, type EditorState, type StateEffect, type TransactionSpec } from "@codemirror/state";
-import { EditorView, type ViewUpdate } from "@codemirror/view";
-import { bookmarkLines, bookmarksChanged, withBookmarks } from "../editor/bookmarks";
-import { cmp, createState, detectIndent, initEditor, settingsEffects, type DocConfig } from "../editor/extensions";
+import { closeCompletion } from "@codemirror/autocomplete";
+import { historyField, isolateHistory, redo, undo } from "@codemirror/commands";
+import {
+  Annotation,
+  EditorSelection,
+  Text,
+  Transaction,
+  type ChangeSpec,
+  type EditorState,
+  type StateEffect,
+  type TransactionSpec,
+} from "@codemirror/state";
+import { EditorView, type Command, type ViewUpdate } from "@codemirror/view";
+import { bookmarkLines, bookmarksChanged, isBookmarkEffect, withBookmarks } from "../editor/bookmarks";
+import { cmp, createState, detectIndent, historyFrom, initEditor, mirrorState, settingsEffects, type DocConfig } from "../editor/extensions";
 import { detectLanguage, findLanguage, PLAIN } from "../editor/languages";
 import { trimTrailingWhitespaceChanges } from "../editor/textCommands";
 import { currentTheme } from "../themes";
 import { confirmDialog, toast } from "../ui/dialogs";
 import { backend, type Eol, type OpenedFile } from "./backend";
+import { resolveEditorConfig, type EditorConfigProps } from "./editorconfig";
+import { NavigationHistory, type Visit } from "./navigation";
 import { settings } from "./settings";
 import {
   basename,
@@ -18,6 +31,7 @@ import {
   debounce,
   Emitter,
   errorMessage,
+  h,
   isWindows,
   joinPath,
   normPath,
@@ -32,6 +46,23 @@ const LINE_BREAK = /\r\n?|\n/;
 const MAX_RECENT = 20;
 const backupKey = (id: string) => `backup-${id}`;
 const toText = (s: string) => Text.of(s.split(LINE_BREAK));
+
+/** Marks a change that was copied from the other pane showing the same document. */
+const fromTwin = Annotation.define<boolean>();
+
+/** The single changed region between two texts, or null when they are the same. */
+export function changedRegion(before: string, after: string): { from: number; to: number; insert: string } | null {
+  if (before === after) return null;
+  const shorter = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < shorter && before.charCodeAt(start) === after.charCodeAt(start)) start++;
+  let end = 0;
+  while (end < shorter - start && before.charCodeAt(before.length - 1 - end) === after.charCodeAt(after.length - 1 - end)) end++;
+  // Keep surrogate pairs whole.
+  if (start > 0 && (before.charCodeAt(start - 1) & 0xfc00) === 0xd800) start--;
+  if (end > 0 && (before.charCodeAt(before.length - end) & 0xfc00) === 0xdc00) end--;
+  return { from: start, to: before.length - end, insert: after.slice(start, after.length - end) };
+}
 
 export interface Doc {
   id: string;
@@ -54,6 +85,7 @@ export interface Doc {
   indentSize: number;
   insertSpaces: boolean;
   indentLocked: boolean;
+  editorConfig: EditorConfigProps;
   large: boolean;
   scroll: StateEffect<unknown> | null;
   missing: boolean;
@@ -64,6 +96,17 @@ export interface Doc {
   backupTimer?: ReturnType<typeof setTimeout>;
   autoSaveTimer?: ReturnType<typeof setTimeout>;
 }
+
+/** An editor area. With the window split there are two, and they may show the same document. */
+export interface Pane {
+  readonly el: HTMLElement;
+  readonly view: EditorView;
+  doc: Doc | null;
+  /** True for the second view of a document: the other pane, the focused one if any, keeps its state and history. */
+  mirror: boolean;
+}
+
+export type SplitDirection = "row" | "column";
 
 export interface RevealTarget {
   line: number;
@@ -100,6 +143,8 @@ type WorkspaceEvents = {
   tabs: undefined;
   active: Doc | null;
   doc: Doc;
+  text: Doc;
+  panes: undefined;
   cursor: undefined;
   folder: string | null;
   folderOpened: string;
@@ -114,11 +159,16 @@ class Workspace {
   folder: string | null = null;
   recentFiles: string[] = [];
   recentFolders: string[] = [];
-  view!: EditorView;
+  panes: Pane[] = [];
+  splitDirection: SplitDirection = "row";
   uiState: Record<string, unknown> = {};
   onContextMenu: ((event: MouseEvent, view: EditorView) => void) | null = null;
 
-  private shown: Doc | null = null;
+  private focused!: Pane;
+  private area!: HTMLElement;
+  private stage: EditorView | null = null;
+  private readonly trail = new NavigationHistory();
+  private travelling = false;
   private closed: string[] = [];
   private emptyState!: EditorState;
   private idCounter = 0;
@@ -128,26 +178,265 @@ class Workspace {
 
   readonly touchSession = debounce(() => void this.persistSession().catch(console.error), 400);
 
-  init(parent: HTMLElement): void {
+  init(area: HTMLElement): void {
     initEditor({
       onUpdate: (u) => this.onUpdate(u),
       onContextMenu: (e, v) => this.onContextMenu?.(e, v),
+      undo: (v) => this.stepHistory(v, undo),
+      redo: (v) => this.stepHistory(v, redo),
     });
     this.emptyState = createState("", settings.value, { indentSize: 4, insertSpaces: true, large: true, readOnly: true }, currentTheme().dark);
-    this.view = new EditorView({ parent, state: this.emptyState });
+    this.area = area;
+    this.focused = this.addPane();
+  }
+
+  /** The editor commands act on: the focused pane, or the stage while a macro plays. */
+  get view(): EditorView {
+    return this.stage ?? this.focused.view;
+  }
+
+  get focusedPane(): Pane {
+    return this.focused;
+  }
+
+  /** Runs editor commands against another view for the duration of `fn`. */
+  async withStage<T>(view: EditorView, fn: () => Promise<T>): Promise<T> {
+    this.stage = view;
+    try {
+      return await fn();
+    } finally {
+      this.stage = null;
+    }
   }
 
   private onUpdate(update: ViewUpdate): void {
-    const doc = this.shown;
-    if (!doc) return;
-    doc.state = update.state;
-    if (update.docChanged) {
-      this.refreshDirty(doc);
-      this.scheduleBackup(doc);
-      this.scheduleAutoSave(doc);
+    const pane = this.panes.find((p) => p.view === update.view);
+    const doc = pane?.doc;
+    if (!pane || !doc) return;
+    if (!pane.mirror) {
+      doc.state = update.state;
+      if (update.docChanged) {
+        this.trail.edited(doc.id, update.changes, (pos) => update.state.doc.lineAt(pos).number);
+        this.refreshDirty(doc);
+        this.scheduleBackup(doc);
+        this.scheduleAutoSave(doc);
+        this.events.emit("text", doc);
+      }
+      if (bookmarksChanged(update.startState, update.state)) this.touchSession();
     }
-    if (update.docChanged || update.selectionSet) this.events.emit("cursor", undefined);
-    if (bookmarksChanged(update.startState, update.state)) this.touchSession();
+    if (pane !== this.focused || !(update.docChanged || update.selectionSet)) return;
+    this.events.emit("cursor", undefined);
+    // Moves without a user event are previews: they are not places the user went to.
+    if (update.transactions.some((tr) => tr.annotation(Transaction.userEvent))) this.recordVisit(pane);
+  }
+
+  // ---- panes ----------------------------------------------------------------
+
+  private addPane(before = false): Pane {
+    const el = h("div", { class: "editor-pane" });
+    const pane: Pane = {
+      el,
+      doc: null,
+      mirror: false,
+      view: new EditorView({
+        parent: el,
+        state: this.emptyState,
+        dispatchTransactions: (trs, view) => {
+          view.update(trs);
+          this.copyToTwin(pane, trs);
+        },
+      }),
+    };
+    el.addEventListener("focusin", () => this.focusPane(pane));
+    if (before) {
+      this.area.prepend(el);
+      this.panes.unshift(pane);
+    } else {
+      this.area.append(el);
+      this.panes.push(pane);
+    }
+    return pane;
+  }
+
+  /** The other pane, if it shows the same document. */
+  private twinOf(pane: Pane): Pane | null {
+    return pane.doc ? (this.panes.find((p) => p !== pane && p.doc === pane.doc) ?? null) : null;
+  }
+
+  private copyToTwin(pane: Pane, transactions: readonly Transaction[]): void {
+    const twin = this.twinOf(pane);
+    if (!twin) return;
+    for (const tr of transactions) {
+      const effects = tr.effects.filter(isBookmarkEffect);
+      if (tr.annotation(fromTwin) || (!tr.docChanged && !effects.length)) continue;
+      const annotations: Annotation<unknown>[] = [fromTwin.of(true)];
+      const { length } = twin.view.state.doc;
+      if (length !== tr.changes.length) {
+        // Never expected, but a pane that shows something else than what is saved would lose text.
+        console.error("The two panes were out of step");
+        twin.view.dispatch({ changes: { from: 0, to: length, insert: pane.view.state.doc }, annotations, filter: false });
+        return;
+      }
+      const userEvent = tr.annotation(Transaction.userEvent);
+      // Nobody types in the other pane, so it must not offer completions.
+      if (userEvent && !tr.isUserEvent("input.type")) annotations.push(Transaction.userEvent.of(userEvent));
+      if (tr.annotation(Transaction.addToHistory) === false) annotations.push(Transaction.addToHistory.of(false));
+      const isolate = tr.annotation(isolateHistory);
+      if (isolate) annotations.push(isolateHistory.of(isolate));
+      // Unfiltered: what reacts to typing (such as re-indenting after a brace) has already done so.
+      twin.view.dispatch({ changes: tr.changes, effects, annotations, filter: false });
+    }
+  }
+
+  private stepHistory(view: EditorView, command: Command): void {
+    const pane = this.panes.find((p) => p.view === view);
+    if (pane?.mirror) this.takeOver(pane);
+    command(view);
+  }
+
+  undo = (view = this.view): void => this.stepHistory(view, undo);
+  redo = (view = this.view): void => this.stepHistory(view, redo);
+
+  /** Puts a loaded document in a pane. */
+  private show(pane: Pane, doc: Doc): void {
+    this.clearPane(pane);
+    const owner = this.panes.find((p) => p !== pane && p.doc === doc);
+    pane.doc = doc;
+    pane.mirror = !!owner;
+    const { view } = pane;
+    view.setState(owner ? mirrorState(doc.state!) : doc.state!);
+    const scroll = owner ? owner.view.scrollSnapshot() : doc.scroll;
+    if (scroll) {
+      view.dispatch({ effects: scroll });
+    } else {
+      view.scrollDOM.scrollTop = 0;
+      view.scrollDOM.scrollLeft = 0;
+      const head = doc.state!.selection.main.head;
+      if (head > 0) view.dispatch({ effects: EditorView.scrollIntoView(head, { y: "center" }) });
+    }
+    this.events.emit("panes", undefined);
+  }
+
+  /** Takes the document out of a pane, keeping its state for the next time it is shown. */
+  private clearPane(pane: Pane): void {
+    const { doc, view } = pane;
+    if (!doc) return;
+    // Its timer would run into the next state otherwise.
+    closeCompletion(view);
+    const twin = this.twinOf(pane);
+    if (twin && !pane.mirror) this.takeOver(twin);
+    if (!pane.mirror) {
+      doc.state = view.state;
+      doc.scroll = view.scrollSnapshot();
+    }
+    pane.doc = null;
+    pane.mirror = false;
+  }
+
+  /**
+   * Makes a mirror the owner of its document by moving the undo history to it. The
+   * history remembers cursors, so it has to be with the pane that is being edited.
+   */
+  private takeOver(pane: Pane): void {
+    const owner = this.twinOf(pane);
+    if (!owner) return;
+    // Setting the selection makes the history note it, so that redo returns to the edit and not to this pane's cursor.
+    const { state } = owner.view;
+    const past = state.update({ selection: state.selection }).state.field(historyField, false);
+    owner.mirror = true;
+    owner.view.dispatch({ effects: cmp.history.reconfigure([]) });
+    pane.mirror = false;
+    pane.view.dispatch({ effects: cmp.history.reconfigure(historyFrom(past)) });
+  }
+
+  focusPane(pane: Pane): void {
+    if (this.focused === pane || !this.panes.includes(pane)) return;
+    this.focused = pane;
+    if (pane.mirror) this.takeOver(pane);
+    this.active = pane.doc;
+    this.events.emit("active", this.active);
+    this.events.emit("cursor", undefined);
+    this.recordVisit(pane);
+    this.touchSession();
+  }
+
+  focusOtherPane(): void {
+    const other = this.panes.find((p) => p !== this.focused);
+    if (!other) return;
+    this.focusPane(other);
+    other.view.focus();
+  }
+
+  /** Splits the window, turns an existing split the other way, or ends it. */
+  async toggleSplit(direction: SplitDirection): Promise<void> {
+    if (this.panes.length > 1) {
+      if (this.splitDirection === direction) return this.removePane(this.panes.find((p) => p !== this.focused)!);
+      this.splitDirection = direction;
+      this.events.emit("panes", undefined);
+      this.touchSession();
+    } else if (this.focused.doc) {
+      this.splitDirection = direction;
+      await this.openBeside(this.focused.doc);
+    }
+  }
+
+  /** Shows a document in the pane that does not have the focus, splitting the window if needed. */
+  async openBeside(doc: Doc): Promise<void> {
+    if (!(await this.ensureLoaded(doc))) {
+      toast(`Could not open ${doc.name}: the file no longer exists.`, { type: "warning" });
+      return;
+    }
+    if (!this.docs.includes(doc)) return;
+    const pane = this.panes.find((p) => p !== this.focused) ?? this.addPane();
+    if (pane.doc !== doc) this.show(pane, doc);
+    this.focusPane(pane);
+    pane.view.focus();
+  }
+
+  removePane(pane: Pane): void {
+    const other = this.panes.find((p) => p !== pane);
+    if (!other) return;
+    this.clearPane(pane);
+    this.panes = [other];
+    this.focusPane(other);
+    pane.view.destroy();
+    pane.el.remove();
+    this.events.emit("panes", undefined);
+    this.touchSession();
+    other.view.focus();
+  }
+
+  // ---- back and forward -----------------------------------------------------
+
+  private recordVisit(pane: Pane): void {
+    const { doc } = pane;
+    if (!doc?.state || this.travelling) return;
+    const { state } = pane.view;
+    const pos = state.selection.main.head;
+    this.trail.visit({ docId: doc.id, path: doc.path, pos, line: state.doc.lineAt(pos).number });
+  }
+
+  private reachable = (place: Visit): boolean => !!place.path || this.docs.some((d) => d.id === place.docId);
+
+  canTravel = (direction: 1 | -1): boolean => !this.travelling && this.trail.canStep(direction, this.reachable);
+
+  async travel(direction: 1 | -1): Promise<void> {
+    if (this.travelling) return;
+    const place = this.trail.step(direction, this.reachable);
+    if (!place) return;
+    this.travelling = true;
+    try {
+      let doc = this.docs.find((d) => d.id === place.docId) ?? this.docs.find((d) => samePath(d.path, place.path)) ?? null;
+      if (doc) await this.activate(doc);
+      else if (place.path) doc = await this.openPath(place.path);
+      if (!doc || doc !== this.focused.doc) return;
+      place.docId = doc.id;
+      const pos = Math.min(place.pos, this.view.state.doc.length);
+      this.view.dispatch({ selection: EditorSelection.cursor(pos), effects: EditorView.scrollIntoView(pos, { y: "center" }), userEvent: "select" });
+      this.view.focus();
+    } finally {
+      this.travelling = false;
+    }
   }
 
   private refreshDirty(doc: Doc): void {
@@ -186,6 +475,7 @@ class Workspace {
       indentSize: settings.get("tabSize"),
       insertSpaces: settings.get("insertSpaces"),
       indentLocked: false,
+      editorConfig: {},
       large: false,
       scroll: null,
       missing: false,
@@ -212,6 +502,31 @@ class Workspace {
       doc.indentSize = guess.size;
       doc.insertSpaces = guess.spaces;
     }
+    doc.indentSize = doc.editorConfig.indentSize ?? doc.indentSize;
+    doc.insertSpaces = doc.editorConfig.insertSpaces ?? doc.insertSpaces;
+  }
+
+  private readEditorConfig(path: string | null): Promise<EditorConfigProps> {
+    if (!path || !settings.get("editorConfig")) return Promise.resolve({});
+    return resolveEditorConfig(path, (p) => backend.readFile(p).then((f) => f.text, () => null));
+  }
+
+  /** Reads the .editorconfig files again, after one was edited or the setting changed. */
+  async refreshEditorConfig(): Promise<void> {
+    await Promise.all(
+      this.docs.map(async (doc) => {
+        if (doc.kind !== "file" || !doc.path || !doc.state) return;
+        doc.editorConfig = await this.readEditorConfig(doc.path);
+        this.reindent(doc);
+      }),
+    );
+  }
+
+  private reindent(doc: Doc): void {
+    if (!doc.state) return;
+    this.applyAutoIndent(doc, doc.state.sliceDoc(0, 65536));
+    this.applyTransaction(doc, { effects: settingsEffects(settings.value, this.config(doc), currentTheme().dark) });
+    this.events.emit("doc", doc);
   }
 
   private setContent(doc: Doc, text: string): void {
@@ -234,14 +549,24 @@ class Workspace {
     doc.readonly = file.readonly;
     doc.missing = false;
     doc.unsavedNew = false;
+    const { eol, encoding, bom } = this.newFileFormat(doc, doc.editorConfig);
+    if (!file.eol) doc.eol = eol;
+    // The explorer creates files empty.
+    if (file.size === 0) Object.assign(doc, { encoding, bom });
   }
 
   applyTransaction(doc: Doc, spec: TransactionSpec): void {
     if (!doc.state) return;
-    if (doc === this.shown) {
-      this.view.dispatch(spec);
+    const owner = this.panes.find((p) => p.doc === doc && !p.mirror);
+    if (owner) {
+      owner.view.dispatch(spec);
+      // Text and bookmarks reach a second view on their own; its configuration does not.
+      const effects = ([spec.effects ?? []] as (StateEffect<unknown> | readonly StateEffect<unknown>[])[]).flat().filter((e) => !isBookmarkEffect(e));
+      if (effects.length) this.twinOf(owner)?.view.dispatch({ effects });
     } else {
-      doc.state = doc.state.update(spec).state;
+      const tr = doc.state.update(spec);
+      doc.state = tr.state;
+      if (tr.docChanged) this.trail.edited(doc.id, tr.changes, (pos) => tr.state.doc.lineAt(pos).number);
       if (spec.changes) this.refreshDirty(doc);
     }
   }
@@ -291,12 +616,10 @@ class Workspace {
       if (indentChanged) this.applyAutoIndent(doc, doc.state.sliceDoc(0, 65536));
       this.applyTransaction(doc, { effects: settingsEffects(settings.value, this.config(doc), dark) });
     }
-    if (!this.shown) {
-      this.view.dispatch({
-        effects: settingsEffects(settings.value, { indentSize: 4, insertSpaces: true, large: true, readOnly: true }, dark),
-      });
+    for (const { doc, view } of this.panes) {
+      if (!doc) view.dispatch({ effects: settingsEffects(settings.value, { indentSize: 4, insertSpaces: true, large: true, readOnly: true }, dark) });
+      view.requestMeasure();
     }
-    this.view.requestMeasure();
     this.events.emit("cursor", undefined);
   }
 
@@ -323,6 +646,7 @@ class Workspace {
     const index = current ? this.docs.indexOf(current) : -1;
     const pristine =
       current &&
+      !this.panes.some((p) => p !== this.focused && p.doc === current) &&
       !current.path &&
       !current.dirty &&
       current.kind === "file" &&
@@ -330,7 +654,7 @@ class Workspace {
       bookmarkLines(current.state).length === 0;
     if (pristine && doc.path) {
       this.docs.splice(index, 1, doc);
-      if (this.shown === current) this.shown = null;
+      if (this.focused.doc === current) this.focused.doc = null;
       this.active = null;
     } else {
       this.docs.splice(index < 0 ? this.docs.length : index + 1, 0, doc);
@@ -343,6 +667,7 @@ class Workspace {
     let doc = find();
     if (!doc) {
       let file: OpenedFile;
+      const config = this.readEditorConfig(path);
       try {
         file = await backend.readFile(path, options.encoding);
       } catch (e) {
@@ -361,9 +686,10 @@ class Workspace {
         });
         if (answer !== "open") return null;
       }
+      const editorConfig = await config;
       doc = find();
       if (!doc) {
-        doc = this.makeDoc({ path, name: basename(path), encodingForced: !!options.encoding });
+        doc = this.makeDoc({ path, name: basename(path), encodingForced: !!options.encoding, editorConfig });
         this.applyFileMeta(doc, file);
         this.setContent(doc, file.text);
         this.insert(doc);
@@ -387,12 +713,24 @@ class Workspace {
       if (info?.isDir) await this.setFolder(path);
       else if (info?.exists) await this.openPath(path);
       else {
-        const doc = this.makeDoc({ path, name: basename(path), unsavedNew: true });
+        const editorConfig = await this.readEditorConfig(path);
+        const doc = this.makeDoc({ path, name: basename(path), unsavedNew: true, editorConfig });
+        Object.assign(doc, this.newFileFormat(doc, editorConfig));
         this.setContent(doc, "");
         this.insert(doc);
         await this.activate(doc);
       }
     }
+  }
+
+  /** Encoding and line endings where the content does not settle them: a file is never converted. What was picked by hand stays. */
+  private newFileFormat(doc: Doc, { eol, charset }: EditorConfigProps): Pick<Doc, "eol" | "encoding" | "bom"> {
+    const picked = !charset || doc.encodingForced || doc.encoding !== "UTF-8" || doc.bom;
+    return {
+      eol: eol && !doc.metaDirty ? eol : doc.eol,
+      encoding: picked ? doc.encoding : charset.name,
+      bom: picked ? doc.bom : charset.bom,
+    };
   }
 
   async openFileDialog(): Promise<void> {
@@ -430,35 +768,47 @@ class Workspace {
 
   async activate(doc: Doc, focus = true): Promise<void> {
     if (!this.docs.includes(doc)) return;
-    if (this.active === doc && this.shown === doc) {
-      if (focus) this.view.focus();
+    // A document that is already visible is brought to the front where it is.
+    const visible = this.focused.doc === doc ? this.focused : this.panes.find((p) => p.doc === doc);
+    if (visible) {
+      this.focusPane(visible);
+      if (this.active !== doc) {
+        this.active = doc;
+        this.events.emit("active", doc);
+      }
+      if (focus) visible.view.focus();
       return;
     }
+    const pane = this.focused;
     this.active = doc;
     this.events.emit("active", doc);
-    if (!(await this.ensureLoaded(doc))) {
+    const loaded = await this.ensureLoaded(doc);
+    // It may have been closed meanwhile.
+    if (!loaded && this.docs.includes(doc)) {
       toast(`${doc.name} was not restored: the file no longer exists.`, { type: "warning" });
       await this.close(doc, { force: true });
-      return;
     }
-    if (this.active !== doc) return;
-    if (this.shown?.state) {
-      this.shown.state = this.view.state;
-      this.shown.scroll = this.view.scrollSnapshot();
+    if (!this.docs.includes(doc)) return this.refillPane(pane, 0);
+    if (this.focused === pane && this.active === doc) {
+      this.present(pane, doc, focus);
+    } else if (this.panes.includes(pane) && !pane.doc && !(pane === this.focused && this.active)) {
+      // The focus moved meanwhile, but this pane still has nothing to show.
+      if (this.panes.some((p) => p.doc === doc)) await this.refillPane(pane, 0);
+      else this.present(pane, doc, focus);
     }
-    this.shown = doc;
-    this.view.setState(doc.state!);
-    if (doc.scroll) {
-      this.view.dispatch({ effects: doc.scroll });
-    } else {
-      this.view.scrollDOM.scrollTop = 0;
-      this.view.scrollDOM.scrollLeft = 0;
-      const head = doc.state!.selection.main.head;
-      if (head > 0) this.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: "center" }) });
+  }
+
+  /** Shows a loaded document in a pane and makes it the active one if that pane has the focus. */
+  private present(pane: Pane, doc: Doc, focus: boolean): void {
+    this.show(pane, doc);
+    if (pane === this.focused) {
+      if (pane.mirror) this.takeOver(pane);
+      this.active = doc;
+      if (focus) pane.view.focus();
+      this.events.emit("active", doc);
+      this.events.emit("cursor", undefined);
+      this.recordVisit(pane);
     }
-    if (focus) this.view.focus();
-    this.events.emit("active", doc);
-    this.events.emit("cursor", undefined);
     this.touchSession();
   }
 
@@ -473,10 +823,12 @@ class Workspace {
     const { eol, metaDirty } = doc;
     const backup = restore.hasBackup ? await backend.loadState(backupKey(doc.id)).catch(() => null) : null;
     let file: OpenedFile | null = null;
+    const config = this.readEditorConfig(doc.path);
     if (doc.path) {
       file = await backend.readFile(doc.path, doc.encodingForced ? doc.encoding : undefined).catch(() => null);
       if (!file && backup == null) return false;
     }
+    doc.editorConfig = await config;
     if (file) this.applyFileMeta(doc, file);
     this.setContent(doc, backup ?? file?.text ?? "");
     if (backup != null) {
@@ -500,7 +852,7 @@ class Workspace {
   }
 
   reveal(doc: Doc, target: RevealTarget): void {
-    if (doc !== this.shown) return;
+    if (doc !== this.focused.doc) return;
     const text = this.view.state.doc;
     const line = text.line(clamp(target.line, 1, text.lines));
     const from = Math.min(line.from + (target.col ?? 0), line.to);
@@ -514,9 +866,11 @@ class Workspace {
   }
 
   activateOffset(delta: number): void {
-    if (this.docs.length < 2 || !this.active) return;
-    const i = this.docs.indexOf(this.active);
-    void this.activate(this.docs[(i + delta + this.docs.length) % this.docs.length]);
+    if (!this.active) return;
+    // Tabs shown in the other pane are skipped, so that cycling leaves that pane alone.
+    const docs = this.docs.filter((d) => d === this.active || !this.panes.some((p) => p !== this.focused && p.doc === d));
+    if (docs.length < 2) return this.focusOtherPane();
+    void this.activate(docs[(docs.indexOf(this.active) + delta + docs.length) % docs.length]);
   }
 
   moveDoc(doc: Doc, toIndex: number): void {
@@ -535,7 +889,10 @@ class Workspace {
     if (doc.saving) return false;
     doc.saving = true;
     try {
-      return await this.saveNow(doc, options);
+      const saved = await this.saveNow(doc, options);
+      // For what was typed meanwhile: an automatic save that came due during this one was skipped.
+      if (saved && doc.dirty) this.scheduleAutoSave(doc);
+      return saved;
     } finally {
       doc.saving = false;
     }
@@ -569,26 +926,26 @@ class Workspace {
     }
 
     try {
-      if (!options.auto && !doc.large) {
-        if (settings.get("trimTrailingWhitespace")) {
-          const changes = trimTrailingWhitespaceChanges(doc.state!);
-          if (changes.length) this.applyTransaction(doc, { changes });
-        }
-        if (settings.get("insertFinalNewline")) {
-          const t = doc.state!.doc;
-          if (t.length > 0 && t.line(t.lines).length > 0) this.applyTransaction(doc, { changes: { from: t.length, insert: "\n" } });
-        }
-      }
-      const state = doc.state!;
-      const text = state.doc.sliceString(0, undefined, doc.eol === "crlf" ? "\r\n" : "\n");
-      const encoding = options.encoding ?? { name: doc.encoding, bom: doc.bom };
+      const moved = !samePath(doc.path, path);
+      // The rules of another folder only become the document's own once it has been written there.
+      const editorConfig = moved ? await this.readEditorConfig(path) : doc.editorConfig;
+      const { eol, encoding: name, bom } = doc.path ? doc : this.newFileFormat(doc, editorConfig);
+      const { doc: before } = doc.state!;
+      const eolBefore = doc.eol;
+      // Like the rules, the tidied text is only taken over once it has been written.
+      const tidy = options.auto || doc.large ? null : doc.state!.changes(this.tidyingChanges(doc.state!, editorConfig));
+      const written = tidy ? tidy.apply(before) : before;
+      const text = written.sliceString(0, undefined, eol === "crlf" ? "\r\n" : "\n");
+      const encoding = options.encoding ?? { name, bom };
       const stat = await backend.writeFile(path, text, encoding.name, encoding.bom);
 
-      if (!samePath(doc.path, path)) {
+      if (moved) {
         const clash = this.docs.find((d) => d !== doc && samePath(d.path, path));
         if (clash) await this.close(clash, { force: true });
         doc.path = path;
         doc.name = basename(path);
+        doc.editorConfig = editorConfig;
+        this.reindent(doc);
         this.addRecent(this.recentFiles, path);
         if (!doc.languageLocked) void this.resolveLanguage(doc);
       }
@@ -600,9 +957,13 @@ class Workspace {
       doc.readonly = stat.readonly;
       doc.missing = false;
       doc.unsavedNew = false;
-      doc.saved = state.doc;
-      doc.metaDirty = false;
-      doc.dirty = !doc.state!.doc.eq(state.doc);
+      doc.saved = written;
+      // Other line endings may have been picked while the file was being written.
+      doc.metaDirty = doc.eol !== eolBefore && doc.eol !== eol;
+      if (!doc.metaDirty) doc.eol = eol;
+      // With edits made in the meantime, tidying waits for the next save.
+      if (tidy && !tidy.empty && doc.state!.doc.eq(before)) this.applyTransaction(doc, { changes: tidy });
+      doc.dirty = doc.metaDirty || !doc.state!.doc.eq(written);
       // Only discard the crash-recovery backup when no edits occurred during async save.
       if (!doc.dirty) {
         clearTimeout(doc.backupTimer);
@@ -613,11 +974,22 @@ class Workspace {
       this.events.emit("doc", doc);
       this.events.emit("tabs", undefined);
       this.touchSession();
+      if (doc.name.toLowerCase() === ".editorconfig") void this.refreshEditorConfig();
       return true;
     } catch (e) {
       toast(errorMessage(e), { type: "error" });
       return false;
     }
+  }
+
+  private tidyingChanges(state: EditorState, { trimTrailingWhitespace, insertFinalNewline }: EditorConfigProps): ChangeSpec[] {
+    const trim = trimTrailingWhitespace ?? settings.get("trimTrailingWhitespace");
+    const changes = trim ? trimTrailingWhitespaceChanges(state) : [];
+    const last = state.doc.line(state.doc.lines).text;
+    if ((insertFinalNewline ?? settings.get("insertFinalNewline")) && (trim ? /[^ \t]/.test(last) : last)) {
+      changes.push({ from: state.doc.length, insert: "\n" });
+    }
+    return changes;
   }
 
   async saveAll(): Promise<void> {
@@ -647,21 +1019,33 @@ class Workspace {
     if (options.encoding) doc.encodingForced = true;
     this.applyFileMeta(doc, file);
     doc.conflictMtime = 0;
-    const state = doc.state;
-    const text = toText(file.text);
-    const head = state.selection.main.head;
-    const oldLine = state.doc.lineAt(head);
-    const newLine = text.line(Math.min(oldLine.number, text.lines));
-    this.applyTransaction(doc, {
-      changes: { from: 0, to: state.doc.length, insert: text },
-      selection: EditorSelection.cursor(Math.min(newLine.from + (head - oldLine.from), newLine.to)),
-    });
+    this.replaceText(doc, file.text.includes("\r") ? file.text.replace(/\r\n?/g, "\n") : file.text);
     doc.saved = doc.state!.doc;
     doc.metaDirty = false;
     doc.dirty = false;
     void backend.deleteState(backupKey(doc.id)).catch(() => {});
     this.events.emit("doc", doc);
     this.events.emit("tabs", undefined);
+  }
+
+  /** Replaces only what differs, so that a growing log or a small outside edit stays cheap and leaves the view alone. */
+  private replaceText(doc: Doc, next: string): void {
+    const { doc: before, selection } = doc.state!;
+    const change = changedRegion(before.toString(), next);
+    if (!change) return;
+    const spec: TransactionSpec = { changes: { ...change, insert: toText(change.insert) } };
+    const { head } = selection.main;
+    if (change.from === before.length && head === before.length && selection.main.empty && head > 0) {
+      // The cursor was at the end and text was added there: follow it, like `tail -f`.
+      spec.selection = EditorSelection.cursor(next.length);
+      spec.scrollIntoView = true;
+    } else if (head > change.from && head < change.to) {
+      const after = before.replace(change.from, change.to, toText(change.insert));
+      const oldLine = before.lineAt(head);
+      const newLine = after.line(Math.min(oldLine.number, after.lines));
+      spec.selection = EditorSelection.cursor(Math.min(newLine.from + (head - oldLine.from), newLine.to));
+    }
+    this.applyTransaction(doc, spec);
   }
 
   // ---- closing --------------------------------------------------------------
@@ -690,20 +1074,48 @@ class Workspace {
     clearTimeout(doc.autoSaveTimer);
     void backend.deleteState(backupKey(doc.id)).catch(() => {});
     if (doc.path && doc.kind === "file") this.closed.push(doc.path);
-    if (this.shown === doc) this.shown = null;
+    const showing = this.panes.filter((p) => p.doc === doc);
+    for (const pane of showing) {
+      pane.doc = null;
+      pane.mirror = false;
+      closeCompletion(pane.view);
+      // Read-only, as nothing would keep what is typed before the next document is there.
+      pane.view.setState(this.emptyState);
+    }
     this.events.emit("tabs", undefined);
-    if (this.active === doc) {
-      const next = this.docs[index] ?? this.docs[index - 1] ?? null;
-      if (next) {
-        await this.activate(next);
-      } else {
-        this.active = null;
-        this.view.setState(this.emptyState);
-        this.events.emit("active", null);
-      }
+    const wasActive = this.active === doc;
+    for (const pane of showing) await this.refillPane(pane, index);
+    if (wasActive && this.active === doc) {
+      // It was closed before it was ever shown.
+      this.active = this.focused.doc;
+      if (this.active) this.events.emit("active", this.active);
+      else await this.refillPane(this.focused, index);
     }
     this.touchSession();
     return true;
+  }
+
+  /** Finds something to show in a pane whose document was closed, or ends the split. */
+  private async refillPane(pane: Pane, index: number): Promise<void> {
+    // Something else may have been opened here, or be on its way.
+    const taken = () =>
+      !this.panes.includes(pane) || !!pane.doc || (pane === this.focused && !!this.active && this.docs.includes(this.active));
+    if (taken()) return;
+    const hidden = (d: Doc | undefined): d is Doc => !!d && !this.panes.some((p) => p.doc === d);
+    const next = [this.docs[index], this.docs[index - 1], ...this.docs].find(hidden);
+    if (pane === this.focused && next) return this.activate(next);
+    const loaded = next && (await this.ensureLoaded(next));
+    if (taken()) return;
+    if (loaded && this.docs.includes(next) && hidden(next)) {
+      this.present(pane, next, false);
+    } else if (this.panes.length > 1) {
+      this.removePane(pane);
+    } else if (!pane.doc) {
+      this.active = null;
+      pane.view.setState(this.emptyState);
+      this.events.emit("active", null);
+      this.events.emit("panes", undefined);
+    }
   }
 
   async closeMany(docs: Doc[]): Promise<boolean> {
@@ -776,6 +1188,7 @@ class Workspace {
       if (!doc.languageLocked && doc.state) void this.resolveLanguage(doc);
       this.events.emit("doc", doc);
     }
+    void this.refreshEditorConfig();
     this.events.emit("tabs", undefined);
     this.touchSession();
   }
@@ -904,10 +1317,24 @@ class Workspace {
         language: d.languageLocked ? d.language : null,
         bookmarks: d.state ? bookmarkLines(d.state) : (d.restore?.bookmarks ?? []),
       }));
+    const split =
+      this.panes.length > 1
+        ? { direction: this.splitDirection, focused: this.panes.indexOf(this.focused), docs: this.panes.map((p) => p.doc?.id ?? null) }
+        : null;
     await backend.saveState(
       SESSION_KEY,
-      JSON.stringify({ version: 1, folder: this.folder, active: this.active?.id ?? null, tabs, recentFiles: this.recentFiles, recentFolders: this.recentFolders, ui: this.uiState }),
+      JSON.stringify({ version: 1, folder: this.folder, active: this.active?.id ?? null, split, tabs, recentFiles: this.recentFiles, recentFolders: this.recentFolders, ui: this.uiState }),
     );
+  }
+
+  private async restoreSplit(data: unknown): Promise<void> {
+    if (!data || typeof data !== "object") return;
+    const { direction, focused, docs } = data as { direction?: unknown; focused?: unknown; docs?: unknown };
+    if (!Array.isArray(docs) || (focused !== 0 && focused !== 1)) return;
+    const other = this.docs.find((d) => d.id === docs[1 - focused]);
+    if (!this.focused.doc || !other || !(await this.ensureLoaded(other)) || this.panes.length > 1) return;
+    this.splitDirection = direction === "column" ? "column" : "row";
+    this.show(this.addPane(focused === 1), other);
   }
 
   async restoreSession(): Promise<void> {
@@ -965,6 +1392,7 @@ class Workspace {
     }
     const active = this.docs.find((d) => d.id === data!.active) ?? this.docs[0];
     if (active) await this.activate(active, false);
+    await this.restoreSplit(data.split);
 
     const ids = new Set(this.docs.map((d) => backupKey(d.id)));
     for (const key of backups) if (!ids.has(key)) void backend.deleteState(key).catch(() => {});

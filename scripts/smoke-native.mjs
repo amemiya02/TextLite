@@ -59,6 +59,23 @@ fs.writeFileSync(p("ignored", "x.txt"), "needle in an ignored folder\n");
 fs.writeFileSync(p("gbk.txt"), pyGbk("encode", GBK_TEXT));
 fs.writeFileSync(p("utf16.txt"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("wide text needle\n", "utf16le")]));
 fs.writeFileSync(p("bin.dat"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 1, 2, 3, 0xff, 0xfe, 0x00]));
+fs.writeFileSync(p(".editorconfig"), "root = true\n[*.ini]\nindent_style = tab\ntrim_trailing_whitespace = true\ninsert_final_newline = true\n");
+fs.writeFileSync(p("sub", "conf.ini"), "[a]\nkey = 1   ");
+fs.writeFileSync(p("sub", "tail.log"), "line\n".repeat(400));
+fs.writeFileSync(
+  p("sub", "dot.png"),
+  Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"),
+);
+// Unclosed formatting that a browser would repeat in every later paragraph: quadratic, unless it is kept in check.
+fs.writeFileSync(p("sub", "hostile.md"), "<table><b></table>\n\nx\n\n".repeat(500) + "<table></p><b>\n\n\n\nx\n\n".repeat(500) + "\n\n## End\n");
+// Tables left open in Markdown cells: each would be inside the one before.
+fs.writeFileSync(p("sub", "tables.md"), "|<table>|\n|-|\n" + "|<table>|\n".repeat(8000) + "\n## End\n");
+fs.writeFileSync(p("sub", "page.md"), "# Title\n\n![dot](dot.png) and [code](code.rs)\n\n<script>window.pwned = 1</script>\n\n<img src=x onerror=\"window.pwned = 1\">\n\n| a |\n|---|\n| **b** |\n\n"
+  // As HTML allows it: a row without its end, and a container closed within a line of text.
+  + "<details>\n<summary>s</summary>\n\n<table>\n<tr>\n<td>\n\n**one**\n\n</td>\n<tr><td>two</td></tr>\n</table>\n\nhidden</details>\n\n## After\n\n"
+  // Only a real HTML parser gets these right: a link around a table, and tags closed in the wrong order.
+  + '<a href="code.rs">\n<table>\n<tr>\n<td>\n\ncell\n\n</td>\n</tr>\n</table>\n</a>\n\n'
+  + '<a href="code.rs"><div align="center">x</a></div>\n\n<b><details><summary>s</summary>x</b></details>\n\n### Last\n');
 {
   // ~60 MB, 800k lines
   const line = "2026-11-29T08:00:00Z INFO request handled in 12ms by worker-7 /api/v1/items\n";
@@ -327,6 +344,76 @@ try {
     js(conflict),
   );
 
+  // 4b. A log that grows on disk: the view follows it when the cursor is at the end.
+  await cdp.run(`
+    const w = window.textlite.workspace;
+    const d = await w.openPath(${js(p("sub", "tail.log"))});
+    w.view.dispatch({ selection: { anchor: d.state.doc.length }, scrollIntoView: true });
+    await new Promise(r => setTimeout(r, 200));`);
+  fs.appendFileSync(p("sub", "tail.log"), "newest line\n".repeat(100));
+  const tail = await cdp.run(`
+    const w = window.textlite.workspace; const d = w.active;
+    await w.checkDisk();
+    await new Promise(r => setTimeout(r, 300));
+    const { doc, selection } = w.view.state;
+    const out = { lines: doc.lines, atEnd: selection.main.head === doc.length, dirty: d.dirty, visible: w.view.visibleRanges.at(-1).to === doc.length };
+    await w.close(d);
+    return out;`);
+  check("follows a log that another program appends to", tail.lines === 501 && tail.atEnd && tail.visible && tail.dirty === false, js(tail));
+
+  // 4c. EditorConfig.
+  const ini = await cdp.run(`
+    const w = window.textlite.workspace;
+    const d = await w.openPath(${js(p("sub", "conf.ini"))});
+    const indent = document.querySelector(".statusbar")?.innerText ?? "";
+    w.view.dispatch({ changes: { from: 0, insert: "; note  \\n" } });
+    const saved = await w.save(d);
+    await w.close(d);
+    return { indent, saved };`);
+  check(
+    "EditorConfig sets the indentation and tidies the file on save",
+    /Tab/.test(ini.indent) && ini.saved && fs.readFileSync(p("sub", "conf.ini"), "utf8") === "; note\n[a]\nkey = 1\n",
+    js(ini.indent),
+  );
+
+  // 4d. Markdown preview with a picture from disk, next to a split editor.
+  const preview = await cdp.run(`
+    const { workspace: w, runCommand } = window.textlite;
+    const wait = (ms) => new Promise(r => setTimeout(r, ms));
+    await w.openPath(${js(p("sub", "page.md"))});
+    await runCommand("view.markdownPreview");
+    let img = null;
+    for (let i = 0; i < 100 && !img?.naturalWidth; i++) { await wait(30); img = document.querySelector(".md-body img"); }
+    const heading = document.querySelector(".md-body h1")?.textContent;
+    const cell = document.querySelector(".md-body td strong")?.textContent;
+    const rows = [...document.querySelectorAll(".md-body details tr")].map((row) => row.textContent.trim());
+    const after = document.querySelector(".md-body h2");
+    const last = document.querySelector(".md-body h3");
+    const linked = !!document.querySelector(".md-body a table p");
+    const nesting = { rows, linked, after: after?.parentElement.className, last: last?.parentElement.className };
+    // Asked directly: the host itself has to refuse what is not a picture.
+    const refused = await window.__TAURI_INTERNALS__.invoke("read_image", { path: ${js(p("a.txt"))} }).then(() => false, String);
+    await wait(200);
+    const hostile = [];
+    for (const path of ${js([p("sub", "hostile.md"), p("sub", "tables.md")])}) {
+      const t = performance.now();
+      await w.openPath(path);
+      for (let i = 0; i < 300 && document.querySelector(".md-body h2")?.textContent !== "End"; i++) await wait(30);
+      const end = document.querySelector(".md-body h2");
+      // The first file leaves its formatting open to the end, the second only within cells.
+      hostile.push(end?.textContent === "End" && (!path.endsWith("tables.md") || end.parentElement.className === "md-body")
+        && document.querySelectorAll(".md-body *").length < 100000 && performance.now() - t < 5000);
+      await w.close(w.active, { force: true });
+    }
+    const out = { heading, cell, nesting, hostile, width: img?.naturalWidth ?? 0, refused, script: !!document.querySelector(".md-body script") || "pwned" in window };
+    await runCommand("view.markdownPreview");
+    return out;`);
+  check(
+    "Markdown preview shows headings and pictures and runs no scripts",
+    preview.heading === "Title" && preview.cell === "b" && js(preview.nesting) === js({ rows: ["one", "two"], linked: true, after: "md-body", last: "md-body" }) && preview.hostile.length === 2 && preview.hostile.every(Boolean) && preview.width === 1 && !!preview.refused && preview.script === false,
+    js(preview),
+  );
+
   // 5. Large file.
   const large = await cdp.run(`
     const w = window.textlite.workspace; const t = performance.now();
@@ -414,6 +501,33 @@ try {
   check("bookmarks toggle and cycle", nav.first === 2 && nav.second === 3 && nav.marked === 2, js({ first: nav.first, second: nav.second, marked: nav.marked }));
   check("a custom shortcut from the settings works", nav.duplicated === true && nav.dirty === false, js({ duplicated: nav.duplicated, dirty: nav.dirty }));
 
+  // 7b. A macro, and one document in two panes.
+  const macro = await cdp.run(`
+    const { workspace: w, runCommand } = window.textlite;
+    const wait = (ms) => new Promise(r => setTimeout(r, ms));
+    const d = w.newFile("a\\nb\\nc"); await wait(100);
+    const view = w.view; view.focus(); view.dispatch({ selection: { anchor: 0 } });
+    const press = (key, keyCode) => view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode, bubbles: true, cancelable: true }));
+    await runCommand("macro.toggle");
+    press("End", 35); press("-", 189); document.execCommand("insertText", false, "-"); press("ArrowDown", 40);
+    await wait(50);
+    await runCommand("macro.toggle");
+    await runCommand("macro.play"); await wait(100);
+    const played = w.view.state.doc.toString();
+    await w.toggleSplit("row");
+    w.view.dispatch({ changes: { from: 0, insert: "x" }, userEvent: "input.type" });
+    const shared = w.panes.map(p => p.view.state.doc.line(1).text);
+    await w.focusOtherPane(); await runCommand("edit.undo");
+    const undone = w.panes.map(p => p.view.state.doc.line(1).text);
+    await w.toggleSplit("row");
+    await w.close(d, { force: true });
+    return { played, shared, undone, panes: w.panes.length };`);
+  check(
+    "records and replays a macro; two panes share text and undo",
+    macro.played === "a-\nb-\nc" && js(macro.shared) === js(["xa-", "xa-"]) && js(macro.undone) === js(["a-", "a-"]) && macro.panes === 1,
+    js(macro),
+  );
+
   await cdp.run(`window.textlite.workspace.newFile("unsaved scratch buffer"); await new Promise(r => setTimeout(r, 300));`);
 
   const second = launch([p("crlf.txt")]);
@@ -421,6 +535,11 @@ try {
   const active = await cdp.run("await new Promise(r => setTimeout(r, 500)); return window.textlite.workspace.active?.name");
   check("single instance: a second launch forwards its file and exits", secondExited && active === "crlf.txt", js({ secondExited, active }));
 
+  await cdp.run(`
+    const w = window.textlite.workspace;
+    await w.toggleSplit("column");
+    await w.activate(w.docs.find(d => d.name === "code.rs"));
+    await new Promise(r => setTimeout(r, 300));`);
   const before = await cdp.run("return window.textlite.workspace.docs.map(d => d.name + (d.dirty ? '*' : ''))");
   await cdp.run("window.textlite.backend.closeWindow(); return true").catch(() => {});
   cdp.close();
@@ -435,15 +554,17 @@ try {
   const after = await cdp.run(`
     const w = window.textlite.workspace;
     const loaded = w.docs.filter(d => d.state).length;
+    const split = { direction: w.splitDirection, panes: w.panes.map(p => p.doc?.name) };
     const u = w.docs.find(d => !d.path);
     if (u) await w.activate(u);
-    return { tabs: w.docs.map(d => d.name + (d.dirty ? '*' : '')), folder: w.folder, untitled: u?.state?.doc.toString() ?? null, loaded };`);
+    return { tabs: w.docs.map(d => d.name + (d.dirty ? '*' : '')), folder: w.folder, untitled: u?.state?.doc.toString() ?? null, loaded, split };`);
   check(
     "restores tabs, folder and the unsaved buffer after restart",
     js(after.tabs) === js(before) && after.untitled === "unsaved scratch buffer" && path.resolve(after.folder ?? "") === path.resolve(tmp),
     js(after.tabs),
   );
-  check("session tabs load lazily", after.loaded <= 1, `${after.loaded} of ${after.tabs.length} tabs read from disk at startup`);
+  check("restores the split editor", after.split.direction === "column" && js(after.split.panes) === js(["crlf.txt", "code.rs"]), js(after.split));
+  check("session tabs load lazily", after.loaded <= 2, `${after.loaded} of ${after.tabs.length} tabs read from disk at startup`);
   const marks = await cdp.run(`
     const { workspace: w, runCommand } = window.textlite;
     await w.activate(w.docs.find(d => d.name === "code.rs"));

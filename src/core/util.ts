@@ -74,6 +74,40 @@ export function replacePathPrefix(p: string, from: string, to: string): string {
   return joinPath(cleanTo, rest.join("/"));
 }
 
+/**
+ * The local file a link or image in a document points to, or null when it is not
+ * a plain local path. Network shares are refused: merely looking at one sends the
+ * user's Windows credentials to that server.
+ */
+export function resolveReference(ref: string, from: string | null, root: string | null): string | null {
+  let target = ref.replace(/[?#].*$/, "");
+  try {
+    target = decodeURIComponent(target);
+  } catch {
+    // Not percent-encoded: use it as it is.
+  }
+  target = target.replace(/\\/g, "/");
+  if (!target || target.startsWith("//") || target.includes("\0")) return null;
+  let base: string;
+  if (/^[a-z]:\//i.test(target)) {
+    base = target.slice(0, 3);
+    target = target.slice(3);
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+    return null;
+  } else if (target.startsWith("/")) {
+    if (!from || !root || !isInside(from, root)) return null;
+    base = root;
+  } else {
+    if (!from) return null;
+    base = dirname(from);
+  }
+  for (const part of target.split("/")) {
+    if (part === "..") base = dirname(base) || base;
+    else if (part && part !== ".") base = joinPath(base, part);
+  }
+  return base;
+}
+
 // ---- misc -----------------------------------------------------------------
 
 export interface Debounced<A extends unknown[]> {

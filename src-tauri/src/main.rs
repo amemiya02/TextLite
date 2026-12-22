@@ -106,6 +106,27 @@ async fn read_file(path: String, encoding: Option<String>) -> CmdResult<Response
     .map_err(err)?
 }
 
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg"];
+const MAX_IMAGE_SIZE: u64 = 32 * 1024 * 1024;
+
+/// The bytes of a picture for the Markdown preview.
+#[tauri::command(async)]
+fn read_image(path: String) -> CmdResult<Response> {
+    let p = Path::new(&path);
+    let is_image = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| IMAGE_EXTENSIONS.iter().any(|known| e.eq_ignore_ascii_case(known)));
+    if !is_image {
+        return Err("Not an image file.".into());
+    }
+    let meta = fs::metadata(p).map_err(err)?;
+    if !meta.is_file() || meta.len() > MAX_IMAGE_SIZE {
+        return Err("The image cannot be shown.".into());
+    }
+    fs::read(p).map(Response::new).map_err(err)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FileStat {
@@ -506,6 +527,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             read_file,
             write_file,
+            read_image,
             stat_files,
             read_dir,
             path_info,
@@ -569,5 +591,25 @@ mod tests {
         ] {
             assert_eq!(cmp_case_insensitive(a, b), a.to_lowercase().cmp(&b.to_lowercase()));
         }
+    }
+
+    #[test]
+    fn read_image_accepts_only_picture_files() {
+        let dir = std::env::temp_dir().join(format!("textlite-image-{}", std::process::id()));
+        fs::create_dir_all(dir.join("folder.png")).unwrap();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        for name in ["pic.png", "PIC2.PNG", "secret.txt", "noext"] {
+            fs::write(dir.join(name), b"data").unwrap();
+        }
+        assert!(read_image(path("pic.png")).is_ok());
+        assert!(read_image(path("PIC2.PNG")).is_ok());
+        for refused in ["secret.txt", "noext", "folder.png", "missing.png"] {
+            assert!(read_image(path(refused)).is_err(), "expected {refused} to be refused");
+        }
+
+        let large = fs::File::create(dir.join("large.png")).unwrap();
+        large.set_len(MAX_IMAGE_SIZE + 1).unwrap();
+        assert!(read_image(path("large.png")).is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

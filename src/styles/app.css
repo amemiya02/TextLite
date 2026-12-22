@@ -57,8 +57,7 @@ input::placeholder { color: var(--fg-faint); }
 #app { height: 100%; display: flex; flex-direction: column; }
 .main { flex: 1; min-height: 0; display: flex; }
 .content { flex: 1; min-width: 0; display: flex; flex-direction: column; contain: layout style; }
-.editor-area { flex: 1; min-height: 0; position: relative; }
-.editor-host { position: absolute; inset: 0; }
+.editor-area { flex: 1; min-height: 0; position: relative; display: flex; }
 .hide-sidebar .sidebar-resizer, .hide-statusbar .statusbar, .hide-menubar .menubar { display: none; }
 
 /* ---- buttons, inputs & keycaps ------------------------------------------- */
@@ -557,6 +556,7 @@ kbd, .quickpick-hint:is(kbd) {
     & .tab-close { opacity: 1; }
     & .tab-dot { background: var(--accent); }
   }
+  &.visible { background: var(--hover); color: var(--fg); }
   &.dirty {
     & .tab-close { opacity: 1; }
     & .tab-close:not(:hover) .tab-dot { display: block; }
@@ -597,6 +597,14 @@ kbd, .quickpick-hint:is(kbd) {
   white-space: nowrap;
 }
 .status-message { padding: 0 8px; overflow: hidden; text-overflow: ellipsis; color: var(--warning); font-weight: 500; }
+.status-recording {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--danger);
+  font-weight: 500;
+  &::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+}
 .status-right { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 .status-item {
   height: 20px;
@@ -612,9 +620,59 @@ kbd, .quickpick-hint:is(kbd) {
   &:active { background: var(--active); }
 }
 
-/* ---- editor extras & find panel ------------------------------------------ */
+/* ---- editor panes, split view & preview ---------------------------------- */
 
-.cm-editor { height: 100%; }
+.editor-panes {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  &.column { flex-direction: column; }
+}
+.editor-pane {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  & > .cm-editor { flex: 1 1 0; min-height: 0; }
+  .split > &:first-child { flex: 0 1 auto; }
+}
+
+.pane-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 4px 0 12px;
+  flex: none;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-faint);
+  font-size: 12px;
+  & .icon-button { width: 20px; height: 20px; margin-left: auto; border-radius: 5px; }
+  &.dirty .tab-dot { display: block; }
+  .focused > & { color: var(--fg); & .tab-dot { background: var(--accent); } }
+}
+.pane-bar-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.splitter {
+  position: relative;
+  z-index: 4;
+  flex: none;
+  width: 1px;
+  background: var(--border);
+  cursor: col-resize;
+  touch-action: none;
+  &::before { content: ""; position: absolute; inset: 0 -3px; }
+  .column > & { width: auto; height: 1px; cursor: row-resize; &::before { inset: -3px 0; } }
+  &:hover, &.active, &:focus-visible { background: var(--accent); outline: none; }
+}
+
+.md-preview { flex: 0 1 auto; min-width: 0; }
+
+/* Replays macros out of sight, but with a real size: some motions measure the text. */
+.macro-stage { position: fixed; left: -99999px; top: 0; visibility: hidden; }
+
+/* ---- editor extras & find panel ------------------------------------------ */
 
 .fold-marker {
   height: 100%;
@@ -640,10 +698,11 @@ kbd, .quickpick-hint:is(kbd) {
 .find-rows { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 0; }
 .find-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 3px;
   & > .find-field,
-  & > .find-input { flex: 0 1 340px; min-width: 120px; }
+  & > .find-input { flex: 1 1 200px; min-width: 0; max-width: 340px; }
   & > .find-input {
     height: 28px;
     border: 1px solid var(--border-strong);

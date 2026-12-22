@@ -4,6 +4,34 @@ All notable changes to TextLite are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Split editor**: **View > Split Side by Side** (`Ctrl+\`) and **Split Top and Bottom** show two
+  files, or two places of one file with shared text and undo. `F6` moves between the panes, a tab's
+  context menu has **Show in Other Pane**, and the layout comes back after a restart.
+- **Macros** (**Tools** menu): record typing, keys and commands with `Ctrl+Shift+R`, replay with
+  `Ctrl+Shift+M`, a number of times or until the end of the file. One undo reverts a whole run, and
+  the last macro is kept between sessions.
+- **Markdown preview** (`Ctrl+Shift+V`) that updates as you type and scrolls with the editor, with
+  GitHub-style tables, task lists, highlighted code, local pictures and links between files. It
+  runs no scripts and loads nothing from the network.
+- **Back and Forward** (`Alt+←` / `Alt+→`, mouse side buttons) through the places you visited.
+- **EditorConfig support**: indentation, trailing whitespace and final newline for every file;
+  encoding and line endings for new files. `"editorConfig": false` turns it off.
+- **Format JSON** and **Minify JSON**, which keep numbers and strings exactly as written.
+
+### Changed
+
+- A file changed by another program is updated in place: only the differing part is replaced, so
+  the cursor, folds and bookmarks elsewhere stay put. With the cursor at the end, the view follows
+  a growing log.
+
+### Fixed
+
+- Copy, Cut and Paste in the menus treat whole lines and several cursors like the shortcuts do.
+
 ## [0.3.1] - 2026-12-13
 
 ### Changed

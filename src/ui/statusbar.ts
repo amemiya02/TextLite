@@ -3,6 +3,7 @@
 import { runCommand } from "../core/commands";
 import { h } from "../core/util";
 import { workspace } from "../core/workspace";
+import { macroEvents } from "../editor/macros";
 
 export function encodingLabel(encoding: string, bom: boolean): string {
   if (encoding === "UTF-8") return bom ? "UTF-8 with BOM" : "UTF-8";
@@ -13,6 +14,11 @@ export function createStatusBar(): HTMLElement {
   const item = (command: string, title: string) =>
     h("button", { class: "status-item", type: "button", title, onClick: () => runCommand(command) });
 
+  const macro = item("macro.toggle", "Stop recording");
+  macro.classList.add("status-recording");
+  macro.textContent = "Recording macro";
+  macro.hidden = true;
+  macroEvents.on("recording", (on) => void (macro.hidden = !on));
   const message = h("span", { class: "status-message" });
   const cursor = item("go.line", "Go to Line");
   const indent = item("editor.indentation", "Change Indentation");
@@ -20,7 +26,7 @@ export function createStatusBar(): HTMLElement {
   const eol = item("file.eol", "Change Line Endings");
   const language = item("editor.language", "Change Language");
   const right = h("div", { class: "status-right" }, cursor, indent, encoding, eol, language);
-  const bar = h("div", { class: "statusbar" }, message, right);
+  const bar = h("div", { class: "statusbar" }, macro, message, right);
 
   function updateCursor(): void {
     const doc = workspace.active;

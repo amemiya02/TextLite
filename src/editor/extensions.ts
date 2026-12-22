@@ -9,7 +9,7 @@ import {
   completeAnyWord,
   completionKeymap,
 } from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyKeymap, indentLess, indentMore } from "@codemirror/commands";
+import { defaultKeymap, history, historyField, historyKeymap, indentLess, indentMore } from "@codemirror/commands";
 import {
   bracketMatching,
   foldGutter,
@@ -20,7 +20,7 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { highlightSelectionMatches, search } from "@codemirror/search";
-import { Compartment, EditorSelection, EditorState, type Extension, type StateEffect } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, Prec, type Extension, type StateEffect } from "@codemirror/state";
 import {
   crosshairCursor,
   drawSelection,
@@ -43,7 +43,9 @@ import { showMinimap } from "@replit/codemirror-minimap";
 import type { Settings } from "../core/settings";
 import { icon } from "../core/util";
 import { bookmarks } from "./bookmarks";
+import { clipboardObserver } from "./clipboard";
 import { closeFind, createFindPanel, searchScope } from "./findPanel";
+import { isRecording, macroRecorder } from "./macros";
 
 export interface DocConfig {
   indentSize: number;
@@ -55,9 +57,13 @@ export interface DocConfig {
 export interface EditorHooks {
   onUpdate(update: ViewUpdate): void;
   onContextMenu(event: MouseEvent, view: EditorView): void;
+  /** Undo and redo go through the workspace: in a split, one pane may keep the history of both. */
+  undo(view: EditorView): void;
+  redo(view: EditorView): void;
 }
 
 export const cmp = {
+  history: new Compartment(),
   language: new Compartment(),
   indent: new Compartment(),
   wrap: new Compartment(),
@@ -115,7 +121,7 @@ const editorTheme = EditorView.theme({
   ".cm-specialChar": { color: "var(--syn-invalid)" },
 });
 
-const highlightStyle = HighlightStyle.define([
+export const highlightStyle = HighlightStyle.define([
   { tag: [t.keyword, t.modifier, t.operatorKeyword, t.controlKeyword, t.moduleKeyword, t.definitionKeyword], color: "var(--syn-keyword)" },
   { tag: [t.name, t.deleted, t.character, t.macroName], color: "var(--syn-variable)" },
   { tag: [t.propertyName], color: "var(--syn-property)" },
@@ -178,11 +184,17 @@ const foldMarkers = foldGutter({
   },
 });
 
+const completion = autocompletion({ icons: false, maxRenderedOptions: 60 });
+
 let base: Extension[] | null = null;
 
 export function initEditor(hooks: EditorHooks): void {
+  const undo: Command = (view) => (hooks.undo(view), true);
+  const redo: Command = (view) => (hooks.redo(view), true);
   base = [
-    history(),
+    cmp.history.of(history()),
+    macroRecorder,
+    clipboardObserver,
     drawSelection(),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
@@ -200,6 +212,9 @@ export function initEditor(hooks: EditorHooks): void {
     keymap.of([
       { key: "Tab", run: (view) => acceptCompletion(view) || smartTab(view), shift: indentLess },
       { key: "Escape", run: closeFind },
+      { key: "Mod-z", run: undo, preventDefault: true },
+      { key: "Mod-y", mac: "Mod-Shift-z", run: redo, preventDefault: true },
+      { linux: "Ctrl-Shift-z", run: redo, preventDefault: true },
       ...closeBracketsKeymap,
       ...defaultKeymap,
       ...historyKeymap,
@@ -208,6 +223,16 @@ export function initEditor(hooks: EditorHooks): void {
     ]),
     EditorState.languageData.of(() => [{ autocomplete: completeAnyWord }]),
     EditorView.updateListener.of((u) => hooks.onUpdate(u)),
+    // Undo from a system menu rather than from the keyboard.
+    Prec.high(
+      EditorView.domEventHandlers({
+        beforeinput(event, view) {
+          if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return false;
+          event.preventDefault();
+          return event.inputType === "historyUndo" ? undo(view) : redo(view);
+        },
+      }),
+    ),
     EditorView.domEventHandlers({
       contextmenu(event, view) {
         hooks.onContextMenu(event, view);
@@ -239,7 +264,8 @@ function configured(s: Settings, d: DocConfig, dark: boolean): [Compartment, Ext
     [cmp.activeLine, s.highlightActiveLine ? highlightActiveLine() : []],
     [cmp.scrollPast, s.scrollPastEnd ? scrollPastEnd() : []],
     [cmp.brackets, s.autoCloseBrackets ? closeBrackets() : []],
-    [cmp.complete, s.autocomplete && rich ? autocompletion({ icons: false, maxRenderedOptions: 60 }) : []],
+    // A completion list depends on timing, which a macro cannot reproduce.
+    [cmp.complete, s.autocomplete && rich && !isRecording() ? completion : []],
     [cmp.readOnly, d.readOnly ? EditorState.readOnly.of(true) : []],
     [cmp.dark, EditorView.darkTheme.of(dark)],
   ];
@@ -252,6 +278,22 @@ export function createState(text: string, s: Settings, d: DocConfig, dark: boole
     extensions: [base, cmp.language.of([]), configured(s, d, dark).map(([c, ext]) => c.of(ext))],
   });
 }
+
+/**
+ * The same document for a second pane. It has no history of its own: its edits
+ * are recorded by the pane that owns the document.
+ */
+export const mirrorState = (state: EditorState): EditorState => state.update({ effects: cmp.history.reconfigure([]) }).state;
+
+/** An undo history that carries on from the one another pane had. */
+export const historyFrom = (past: unknown): Extension => (past ? [history(), historyField.init(() => past)] : history());
+
+/** Drops everything a hidden view replaying a macro has no use for. */
+export const macroState = (state: EditorState): EditorState =>
+  state.update({
+    selection: EditorSelection.create(state.selection.ranges.map((r) => EditorSelection.range(r.anchor, r.head)), state.selection.mainIndex),
+    effects: [cmp.minimap, cmp.guides, cmp.whitespace, cmp.complete].map((c) => c.reconfigure([])),
+  }).state;
 
 export const settingsEffects = (s: Settings, d: DocConfig, dark: boolean): StateEffect<unknown>[] =>
   configured(s, d, dark).map(([c, ext]) => c.reconfigure(ext));

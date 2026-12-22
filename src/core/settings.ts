@@ -25,6 +25,7 @@ export interface Settings {
   autoSaveDelay: number;
   trimTrailingWhitespace: boolean;
   insertFinalNewline: boolean;
+  editorConfig: boolean;
   defaultEol: "auto" | "lf" | "crlf";
   hotExit: boolean;
   checkForUpdates: boolean;
@@ -61,6 +62,7 @@ export const defaults: Settings = {
   autoSaveDelay: 1000,
   trimTrailingWhitespace: false,
   insertFinalNewline: false,
+  editorConfig: true,
   defaultEol: "auto",
   hotExit: true,
   checkForUpdates: true,

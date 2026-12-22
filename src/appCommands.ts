@@ -10,40 +10,43 @@ import {
   indentMore,
   moveLineDown,
   moveLineUp,
-  redo,
   selectAll,
   selectLine,
   selectParentSyntax,
   toggleBlockComment,
   toggleComment,
-  undo,
 } from "@codemirror/commands";
-import { foldAll, unfoldAll } from "@codemirror/language";
+import { foldAll, indentUnit, unfoldAll } from "@codemirror/language";
 import { findNext, findPrevious, selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
-import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { backend } from "./core/backend";
-import { registerCommands, type Command } from "./core/commands";
+import { commandKey, getCommand, keyLabel, registerCommands, runCommand, type Command } from "./core/commands";
 import { settings, type Settings } from "./core/settings";
 import { clamp, errorMessage, isMac, isWindows } from "./core/util";
 import { workspace } from "./core/workspace";
 import { bookmarkLines, clearBookmarks, gotoBookmark, toggleBookmark } from "./editor/bookmarks";
+import { copied, pasted } from "./editor/clipboard";
+import { macroState } from "./editor/extensions";
 import { listMatches, openFind } from "./editor/findPanel";
+import { formatJson } from "./editor/json";
 import { languageNames } from "./editor/languages";
+import { isRecording, playMacro, readSteps, startRecording, stopRecording, type MacroStep } from "./editor/macros";
 import * as text from "./editor/textCommands";
 import { applyTheme, themes } from "./themes";
 import { confirmDialog, toast } from "./ui/dialogs";
 import { openKeybindings } from "./ui/keybindings";
 import { pickLocation } from "./ui/locations";
+import type { MarkdownPreview } from "./ui/markdownPreview";
 import { openMenu } from "./ui/menu";
 import type { MenuDefinition } from "./ui/menubar";
 import { openPalette, openRecent } from "./ui/palette";
-import { pick } from "./ui/quickpick";
+import { openQuickPick, pick } from "./ui/quickpick";
 import { checkForUpdates } from "./updater";
 
 export interface UiApi {
   showSidebar(view: "explorer" | "search"): void;
   focusSearch(query?: string): void;
+  preview(): MarkdownPreview;
 }
 
 const ENCODINGS: [string, string, boolean?][] = [
@@ -84,38 +87,22 @@ const editor = (fn: (view: EditorView) => unknown) => () => {
   workspace.view.focus();
 };
 
-function clipboardText(state: EditorState): string {
-  const ranges = state.selection.ranges.filter((r) => !r.empty);
-  if (ranges.length) return ranges.map((r) => state.sliceDoc(r.from, r.to)).join("\n");
-  return [...new Set(state.selection.ranges.map((r) => state.doc.lineAt(r.head).number))]
-    .map((n) => state.doc.line(n).text + "\n")
-    .join("");
-}
-
 async function copy(cut: boolean): Promise<void> {
   if (!hasDoc()) return;
   const { view } = workspace;
   const { state } = view;
-  await backend.writeClipboard(clipboardText(state));
-  if (cut && !state.readOnly) {
-    if (state.selection.ranges.some((r) => !r.empty)) view.dispatch(state.replaceSelection(""), { userEvent: "delete.cut" });
-    else deleteLine(view);
-  }
+  const { text: clip, ranges } = copied(state);
+  await backend.writeClipboard(clip);
+  if (cut && !state.readOnly && view.state.doc === state.doc) view.dispatch({ changes: ranges, userEvent: "delete.cut", scrollIntoView: true });
   view.focus();
 }
 
 async function paste(): Promise<void> {
   if (!hasDoc()) return;
-  let clip: string;
-  try {
-    clip = await backend.readClipboard();
-  } catch (e) {
-    toast(`Could not read the clipboard: ${errorMessage(e)}`, { type: "error" });
-    return;
-  }
-  if (!clip) return;
-  workspace.view.dispatch(workspace.view.state.replaceSelection(clip.replace(/\r\n?/g, "\n")), { userEvent: "input.paste", scrollIntoView: true });
-  workspace.view.focus();
+  const { view } = workspace;
+  const clip = (await backend.readClipboard()).replace(/\r\n?/g, "\n");
+  if (clip && !view.state.readOnly) view.dispatch(pasted(view.state, clip), { userEvent: "input.paste", scrollIntoView: true });
+  view.focus();
 }
 
 const zoom = (d: number) => settings.set({ fontSize: d === 0 ? 14 : clamp(settings.get("fontSize") + d, 8, 40) });
@@ -157,6 +144,7 @@ async function pickEncoding(): Promise<void> {
   } else {
     doc.encoding = choice.name;
     doc.bom = choice.bom;
+    doc.encodingForced = true;
     workspace.events.emit("doc", doc);
   }
 }
@@ -232,6 +220,80 @@ function listBookmarks(): void {
   });
 }
 
+function reformatJson(view: EditorView, compact: boolean): void {
+  const { state } = view;
+  if (state.readOnly) return;
+  const { main } = state.selection;
+  let from = 0;
+  let source = state.doc.toString();
+  if (!main.empty) {
+    // White space around the selected value separates it from the rest.
+    const selected = state.sliceDoc(main.from, main.to);
+    source = selected.trim();
+    from = main.from + selected.indexOf(source);
+  }
+  let insert: string;
+  try {
+    insert = formatJson(source, compact ? null : state.facet(indentUnit));
+  } catch (e) {
+    toast(`Not valid JSON: ${errorMessage(e)}`, { type: "error" });
+    return;
+  }
+  if (source.endsWith("\n")) insert += "\n";
+  if (insert !== source) view.dispatch({ changes: { from, to: from + source.length, insert }, userEvent: "input" });
+}
+
+const savedMacro = (): MacroStep[] => readSteps(workspace.uiState.macro);
+
+function toggleRecording(): void {
+  if (isRecording()) {
+    const steps = stopRecording();
+    if (steps.length) {
+      workspace.uiState.macro = steps;
+      workspace.touchSession();
+    }
+    toast(steps.length ? `Macro recorded. Play it with ${keyLabel(commandKey(getCommand("macro.play"))) || "Play Macro"}.` : "Nothing was recorded.");
+  } else {
+    startRecording();
+  }
+  workspace.reconfigureAll();
+  workspace.view.focus();
+}
+
+let playing = false;
+async function play(times: number | "end"): Promise<void> {
+  if (playing || !hasDoc()) return;
+  playing = true;
+  const { view } = workspace;
+  try {
+    const result = await playMacro(
+      { view, prepare: macroState, runCommand, withStage: (stage, fn) => workspace.withStage(stage, fn) },
+      savedMacro(),
+      times,
+    );
+    if (result.stopped === "conflict") toast("The text changed while the macro was playing, so nothing was applied.", { type: "warning" });
+    else if (result.stopped === "limit") toast(`The macro was stopped after ${result.runs.toLocaleString()} runs because it took too long.`, { type: "warning" });
+  } finally {
+    playing = false;
+    view.focus();
+  }
+}
+
+function playMany(): void {
+  openQuickPick({
+    placeholder: "How many times? Type a number",
+    provide(query) {
+      const count = /^\d{1,6}$/.test(query.trim()) ? Math.min(Number(query), 100_000) : 0;
+      if (count) return [{ label: `Play ${count.toLocaleString()} time${count === 1 ? "" : "s"}`, data: count }];
+      return query.trim() ? [] : [{ label: "Play until the end of the file", data: "end" }];
+    },
+    emptyText: () => "Type a whole number",
+    onAccept(item) {
+      if (item) void play(item.data as number | "end");
+    },
+  });
+}
+
 async function about(): Promise<void> {
   const info = await backend.appInfo();
   const ans = await confirmDialog({
@@ -259,7 +321,7 @@ export function registerAppCommands(ui: UiApi): void {
     id, title, category: "View", key: shortcut, run: () => settings.toggle(key), checked: () => settings.get(key),
   });
   const ed = (id: string, title: string, category: string, fn: (v: EditorView) => unknown, extra?: Partial<Command>): Command => ({
-    id, title, category, enabled: hasDoc, run: editor(fn), ...extra,
+    id, title, category, enabled: hasDoc, macro: true, run: editor(fn), ...extra,
   });
 
   registerCommands([
@@ -283,11 +345,11 @@ export function registerAppCommands(ui: UiApi): void {
     { id: "app.quit", title: "Exit", category: "File", keyHint: isWindows ? "Alt+F4" : undefined, key: isWindows ? undefined : "Mod+Q", run: () => backend.closeWindow() },
 
     // Edit
-    ed("edit.undo", "Undo", "Edit", undo, { keyHint: "Mod+Z" }),
-    ed("edit.redo", "Redo", "Edit", redo, { keyHint: isMac ? "Mod+Shift+Z" : "Mod+Y" }),
-    { id: "edit.cut", title: "Cut", category: "Edit", keyHint: "Mod+X", enabled: hasDoc, run: () => copy(true) },
-    { id: "edit.copy", title: "Copy", category: "Edit", keyHint: "Mod+C", enabled: hasDoc, run: () => copy(false) },
-    { id: "edit.paste", title: "Paste", category: "Edit", keyHint: "Mod+V", enabled: hasDoc, run: paste },
+    ed("edit.undo", "Undo", "Edit", workspace.undo, { keyHint: "Mod+Z" }),
+    ed("edit.redo", "Redo", "Edit", workspace.redo, { keyHint: isMac ? "Mod+Shift+Z" : "Mod+Y" }),
+    { id: "edit.cut", title: "Cut", category: "Edit", keyHint: "Mod+X", macro: true, enabled: hasDoc, run: () => copy(true) },
+    { id: "edit.copy", title: "Copy", category: "Edit", keyHint: "Mod+C", macro: true, enabled: hasDoc, run: () => copy(false) },
+    { id: "edit.paste", title: "Paste", category: "Edit", keyHint: "Mod+V", macro: true, enabled: hasDoc, run: paste },
     ed("edit.toggleComment", "Toggle Line Comment", "Edit", toggleComment, { keyHint: "Mod+/" }),
     ed("edit.toggleBlockComment", "Toggle Block Comment", "Edit", toggleBlockComment, { keyHint: "Alt+Shift+A" }),
     ed("edit.indent", "Indent Lines", "Edit", indentMore, { keyHint: "Mod+]" }),
@@ -307,6 +369,8 @@ export function registerAppCommands(ui: UiApi): void {
     ed("edit.lowerCase", "Transform to Lowercase", "Edit", text.toLowerCase),
     ed("edit.titleCase", "Transform to Title Case", "Edit", text.toTitleCase),
     ed("edit.trimWhitespace", "Trim Trailing Whitespace", "Edit", text.trimTrailingWhitespace),
+    ed("edit.formatJson", "Format JSON", "Edit", (v) => reformatJson(v, false)),
+    ed("edit.minifyJson", "Minify JSON", "Edit", (v) => reformatJson(v, true)),
 
     // Selection
     ed("selection.all", "Select All", "Selection", selectAll, { keyHint: "Mod+A" }),
@@ -320,8 +384,8 @@ export function registerAppCommands(ui: UiApi): void {
     // Find
     { id: "find.find", title: "Find…", category: "Find", key: "Mod+F", enabled: hasDoc, run: () => openFind(workspace.view, false) },
     { id: "find.replace", title: "Replace…", category: "Find", key: isMac ? "Mod+Alt+F" : "Mod+H", enabled: hasDoc, run: () => openFind(workspace.view, true) },
-    { id: "find.next", title: "Find Next", category: "Find", key: "F3", enabled: hasDoc, run: () => findNext(workspace.view) },
-    { id: "find.previous", title: "Find Previous", category: "Find", key: "Shift+F3", enabled: hasDoc, run: () => findPrevious(workspace.view) },
+    { id: "find.next", title: "Find Next", category: "Find", key: "F3", macro: true, enabled: hasDoc, run: () => findNext(workspace.view) },
+    { id: "find.previous", title: "Find Previous", category: "Find", key: "Shift+F3", macro: true, enabled: hasDoc, run: () => findPrevious(workspace.view) },
     { id: "find.listMatches", title: "List All Matches in File", category: "Find", enabled: hasDoc, run: () => listMatches(workspace.view) },
     {
       id: "find.inFiles",
@@ -336,7 +400,17 @@ export function registerAppCommands(ui: UiApi): void {
       },
     },
 
+    // Macros
+    { id: "macro.toggle", title: "Start or Stop Recording", category: "Macro", key: "Mod+Shift+R", enabled: hasDoc, checked: isRecording, run: toggleRecording },
+    { id: "macro.play", title: "Play Macro", category: "Macro", key: "Mod+Shift+M", enabled: () => hasDoc() && !isRecording() && savedMacro().length > 0, run: () => play(1) },
+    { id: "macro.playMany", title: "Play Macro Multiple Times…", category: "Macro", enabled: () => hasDoc() && !isRecording() && savedMacro().length > 0, run: playMany },
+
     // View & Editor
+    { id: "view.splitRight", title: "Split Editor Side by Side", category: "View", key: "Mod+\\", enabled: hasDoc, checked: () => workspace.panes.length > 1 && workspace.splitDirection === "row", run: () => workspace.toggleSplit("row") },
+    { id: "view.splitDown", title: "Split Editor Top and Bottom", category: "View", enabled: hasDoc, checked: () => workspace.panes.length > 1 && workspace.splitDirection === "column", run: () => workspace.toggleSplit("column") },
+    { id: "view.otherPane", title: "Focus Other Pane", category: "View", key: "F6", enabled: () => workspace.panes.length > 1, run: () => workspace.focusOtherPane() },
+    { id: "view.showBeside", title: "Show Tab in Other Pane", category: "View", enabled: hasDoc, run: () => workspace.openBeside(workspace.active!) },
+    { id: "view.markdownPreview", title: "Toggle Markdown Preview", category: "View", key: "Mod+Shift+V", enabled: () => ui.preview().available(), checked: () => ui.preview().isOpen(), run: () => ui.preview().toggle() },
     { id: "view.palette", title: "Command Palette…", category: "View", key: "Mod+Shift+P", altKeys: ["F1"], hidden: true, run: () => openPalette(">") },
     { id: "view.explorer", title: "Show Explorer", category: "View", key: "Mod+Shift+E", run: () => ui.showSidebar("explorer") },
     toggle("view.sidebar", "Toggle Sidebar", "showSidebar", "Mod+B"),
@@ -362,9 +436,11 @@ export function registerAppCommands(ui: UiApi): void {
     { id: "go.file", title: "Go to File…", category: "Go", key: "Mod+P", hidden: true, run: () => openPalette("") },
     { id: "go.line", title: "Go to Line…", category: "Go", key: "Mod+G", enabled: hasDoc, hidden: true, run: () => openPalette(":") },
     { id: "go.symbol", title: "Go to Symbol…", category: "Go", key: "Mod+R", enabled: hasDoc, run: () => openPalette("@") },
+    { id: "go.back", title: "Back", category: "Go", key: isMac ? "Ctrl+-" : "Alt+ArrowLeft", enabled: () => workspace.canTravel(-1), run: () => workspace.travel(-1) },
+    { id: "go.forward", title: "Forward", category: "Go", key: isMac ? "Ctrl+Shift+-" : "Alt+ArrowRight", enabled: () => workspace.canTravel(1), run: () => workspace.travel(1) },
     ed("bookmarks.toggle", "Toggle Bookmark", "Bookmarks", toggleBookmark, { key: "Mod+F2", when: "editor" }),
-    { id: "bookmarks.next", title: "Next Bookmark", category: "Bookmarks", key: "F2", when: "editor", enabled: hasDoc, run: () => jumpToBookmark(1) },
-    { id: "bookmarks.previous", title: "Previous Bookmark", category: "Bookmarks", key: "Shift+F2", when: "editor", enabled: hasDoc, run: () => jumpToBookmark(-1) },
+    { id: "bookmarks.next", title: "Next Bookmark", category: "Bookmarks", key: "F2", when: "editor", macro: true, enabled: hasDoc, run: () => jumpToBookmark(1) },
+    { id: "bookmarks.previous", title: "Previous Bookmark", category: "Bookmarks", key: "Shift+F2", when: "editor", macro: true, enabled: hasDoc, run: () => jumpToBookmark(-1) },
     { id: "bookmarks.list", title: "List Bookmarks…", category: "Bookmarks", enabled: hasDoc, run: listBookmarks },
     ed("bookmarks.clear", "Clear Bookmarks", "Bookmarks", clearBookmarks),
     ed("go.bracket", "Go to Matching Bracket", "Go", cursorMatchingBracket, { keyHint: "Mod+Shift+\\" }),
@@ -404,7 +480,8 @@ export const menuDefinitions: MenuDefinition[] = [
   { label: "Edit", entries: ["edit.undo", "edit.redo", "-", "edit.cut", "edit.copy", "edit.paste", "-", "edit.toggleComment", "edit.toggleBlockComment", "edit.indent", "edit.outdent", "-", "edit.duplicateLine", "edit.deleteLine", "edit.moveLineUp", "edit.moveLineDown", "edit.joinLines", "-", "edit.sortLines", "edit.uniqueLines", "edit.upperCase", "edit.lowerCase", "edit.trimWhitespace"] },
   { label: "Selection", entries: ["selection.all", "selection.line", "selection.expand", "-", "selection.nextOccurrence", "selection.allOccurrences", "-", "selection.cursorAbove", "selection.cursorBelow"] },
   { label: "Find", entries: ["find.find", "find.replace", "find.next", "find.previous", "find.listMatches", "-", "find.inFiles"] },
-  { label: "View", entries: ["view.palette", "-", { command: "view.sidebar", label: "Sidebar" }, { command: "view.statusBar", label: "Status Bar" }, { command: "view.minimap", label: "Minimap" }, { command: "view.fileIcons", label: "File Icons" }, "-", { command: "view.wordWrap", label: "Word Wrap" }, { command: "view.lineNumbers", label: "Line Numbers" }, { command: "view.indentGuides", label: "Indent Guides" }, { command: "view.whitespace", label: "Render Whitespace" }, "-", "view.zoomIn", "view.zoomOut", "view.zoomReset", "-", "view.theme", "editor.language", "editor.indentation", "-", { command: "view.fullscreen", label: "Full Screen" }] },
-  { label: "Go", entries: ["go.file", "go.symbol", "go.line", "go.bracket", "-", "bookmarks.toggle", "bookmarks.next", "bookmarks.previous", "bookmarks.list", "bookmarks.clear", "-", "go.nextTab", "go.previousTab", "file.reopenClosed"] },
+  { label: "View", entries: ["view.palette", "-", { command: "view.splitRight", label: "Split Side by Side" }, { command: "view.splitDown", label: "Split Top and Bottom" }, "view.otherPane", { command: "view.markdownPreview", label: "Markdown Preview" }, "-", { command: "view.sidebar", label: "Sidebar" }, { command: "view.statusBar", label: "Status Bar" }, { command: "view.minimap", label: "Minimap" }, { command: "view.fileIcons", label: "File Icons" }, "-", { command: "view.wordWrap", label: "Word Wrap" }, { command: "view.lineNumbers", label: "Line Numbers" }, { command: "view.indentGuides", label: "Indent Guides" }, { command: "view.whitespace", label: "Render Whitespace" }, "-", "view.zoomIn", "view.zoomOut", "view.zoomReset", "-", "view.theme", "editor.language", "editor.indentation", "-", { command: "view.fullscreen", label: "Full Screen" }] },
+  { label: "Go", entries: ["go.back", "go.forward", "-", "go.file", "go.symbol", "go.line", "go.bracket", "-", "bookmarks.toggle", "bookmarks.next", "bookmarks.previous", "bookmarks.list", "bookmarks.clear", "-", "go.nextTab", "go.previousTab", "file.reopenClosed"] },
+  { label: "Tools", entries: [{ command: "macro.toggle", label: "Record Macro" }, "macro.play", "macro.playMany", "-", "edit.formatJson", "edit.minifyJson", "edit.sortLinesNatural", "edit.reverseLines", "edit.removeEmptyLines"] },
   { label: "Help", entries: [{ command: "view.palette", label: "All Commands…" }, "prefs.keybindings", "prefs.settings", "-", "help.checkUpdates", "help.about"] },
 ];
