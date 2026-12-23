@@ -1,7 +1,8 @@
 // The boundary between the UI and the host. In the desktop app this is the
 // Rust backend; in a plain browser (dev/testing) an in-memory stand-in.
 
-export type Eol = "lf" | "crlf";
+/** "cr" is what Mac OS 9 and some old devices write. */
+export type Eol = "lf" | "crlf" | "cr";
 
 export interface FileStat {
   mtime: number;
@@ -15,6 +16,8 @@ export interface OpenedFile extends FileStat {
   bom: boolean;
   /** Empty when the file has no line breaks to judge by. */
   eol: Eol | "";
+  /** Some lines end differently from the others. Saving makes them all alike. */
+  mixedEol: boolean;
   binary: boolean;
   lossy: boolean;
 }
@@ -54,6 +57,7 @@ export type SearchEvent =
 export interface ReplaceSummary {
   files: number;
   replacements: number;
+  /** One line for each file that could not be read or changed. */
   errors: string[];
 }
 

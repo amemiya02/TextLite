@@ -1,9 +1,9 @@
 // Update check and install with signature verification and hot-exit backup safety.
 
-import { backend, type AvailableUpdate } from "./core/backend";
-import { errorMessage } from "./core/util";
-import { workspace } from "./core/workspace";
-import { progressToast, toast } from "./ui/dialogs";
+import { backend, type AvailableUpdate } from "../core/backend";
+import { errorMessage } from "../core/util";
+import { workspace } from "../workspace/workspace";
+import { progressToast, toast } from "../ui/dialogs";
 
 const RELEASES_URL = "https://github.com/amemiya02/TextLite/releases/latest";
 const NO_UPDATE_FEED = new Set(["macos", "linux"]);

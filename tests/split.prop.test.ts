@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { workspace, type Doc } from "../src/core/workspace";
+import type { Doc } from "../src/workspace/doc";
+import { workspace } from "../src/workspace/workspace";
 import { startApp } from "./app";
 
 const text = (doc: Doc) => doc.state!.doc.toString();

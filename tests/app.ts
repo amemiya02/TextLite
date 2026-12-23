@@ -1,8 +1,8 @@
 // Starts the whole interface on the in-memory backend, for tests that drive it.
 
-import { menuDefinitions, registerAppCommands } from "../src/appCommands";
+import { menuDefinitions, registerAppCommands } from "../src/app/commands";
 import { initBackend } from "../src/core/backend";
-import { createLayout, type Layout } from "../src/ui/layout";
+import { createLayout, type Layout } from "../src/views/layout";
 
 export async function startApp(): Promise<void> {
   // happy-dom reports selection changes synchronously, in the middle of an editor update; browsers do not.
@@ -13,10 +13,6 @@ export async function startApp(): Promise<void> {
   host.id = "app";
   document.body.append(host);
   let layout: Layout;
-  registerAppCommands({
-    showSidebar: (v) => layout.showSidebar(v),
-    focusSearch: (q) => layout.focusSearch(q),
-    preview: () => layout.preview(),
-  });
+  registerAppCommands(() => layout);
   layout = createLayout(host, menuDefinitions);
 }

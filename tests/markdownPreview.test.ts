@@ -1,7 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { backend } from "../src/core/backend";
 import { runCommand } from "../src/core/commands";
-import { workspace, type Doc } from "../src/core/workspace";
+import type { Doc } from "../src/workspace/doc";
+import { workspace } from "../src/workspace/workspace";
 import { startApp } from "./app";
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));

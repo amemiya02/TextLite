@@ -84,14 +84,14 @@ macOS 用户请注意：
 ### 文件
 
 - 自动检测编码：UTF-8、UTF-16、GBK、Shift JIS、Windows-125x 等。可在状态栏中用其他编码重新打开或保存文件。
-- 保留原有换行符（LF / CRLF），也可在状态栏中切换。
-- 原子化保存。如果目标编码无法表示某些字符，保存会被拒绝，而不是写出损坏的文件。
+- 保留原有换行符（LF、CRLF、CR），也可在状态栏中切换；文件混用换行符时，状态栏会提示。
+- 原子化保存；在 Windows 上会保留文件的属性、权限和备用数据流。如果目标编码无法表示某些字符，保存会被拒绝，而不是写出损坏的文件。
 - 文件被其他程序修改后会自动重新加载；如果有未保存的修改，会先询问。只替换发生变化的部分；光标位于末尾时，视图会跟随不断增长的日志。
-- 大文件以精简模式打开（不做高亮、不显示缩略图），保持流畅。
+- 大文件以精简模式打开（不做高亮），保持流畅。
 
 ### 工作流
 
-- **热退出**：随时关闭程序，未保存的内容会在下次启动时恢复。
+- **热退出**：随时关闭程序，未保存的内容会在下次启动时恢复，即使会话文件丢失也一样。
 - **会话恢复**：标签页按需加载，标签再多也不会拖慢启动。
 - **转到文件**（`Ctrl+P`）：模糊匹配，支持 `文件:行号` 跳转。
 - **转到符号**（`Ctrl+R`，或在面板中输入 `@`）：列出当前文件中的函数、类、标题和配置节，支持约 60 种语言，在列表中移动时编辑器会实时预览。
@@ -100,12 +100,13 @@ macOS 用户请注意：
 - **在文件中查找 / 替换**：多线程、遵循 `.gitignore`、结果流式返回，支持包含与排除的 glob 模式。
 - **命令面板**（`Ctrl+Shift+P`）：所有操作都可以从这里执行。
 - 文件夹浏览器：新建、重命名、删除（移入回收站）。侧边栏可一键（或按 `Ctrl+B`）折叠成一条窄图标栏。
-- 文件类型图标：显示在文件浏览器、标签页、转到文件和搜索结果中，覆盖约 790 种扩展名和 920 个常见文件名。可通过 **View > File Icons** 或 `"fileIcons": false` 关闭。
+- 文件类型图标：显示在文件浏览器、标签页、转到文件和搜索结果中，覆盖约 790 种扩展名和 920 个常见文件名。
 - 标签页可拖动排序，可重新打开已关闭的标签页。
 - 十四套配色主题：TextLite Dark、TextLite Light、Monokai、Nord、Dracula、One Dark、Tokyo Night、Catppuccin Mocha、Catppuccin Latte、Gruvbox Dark、GitHub Dark、GitHub Light、Solarized Light、Rosé Pine Dawn，另有跟随系统明暗的自动模式。
 - 内置更新：启动时检查新版本，经你确认后下载、校验签名并安装。可通过 `"checkForUpdates": false` 关闭自动检查。
 - 单实例：从资源管理器打开文件时复用已有窗口。
-- 设置是一个 JSON 文件，直接在编辑器中修改（`Ctrl+,`）。
+- 设置（`Ctrl+,`）：可搜索的对话框，修改立即生效；也可以通过 **Preferences: Edit Settings as JSON** 直接编辑 JSON 文件。
+- 所有操作都可以用键盘完成，包括菜单（`Alt` 或 `F10`）、标签页和搜索结果。
 - 自定义快捷键：通过 **Preferences: Keyboard Shortcuts** 为任意命令录制新的按键组合，或者直接编辑设置文件中的 `"keybindings"`。
 
 <div align="center">
@@ -155,6 +156,7 @@ TextLite 并不打算取代 IDE，它也比下面每一款编辑器都年轻。
 | 删除行 / 合并行 | `Ctrl+Shift+K` / `Ctrl+J` |
 | 切换侧边栏 / 自动换行 | `Ctrl+B` / `Alt+Z` |
 | 缩放 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| 菜单栏 | `Alt` 或 `F10` |
 | 设置 | `Ctrl+,` |
 
 以上是默认快捷键。要修改某一个，可以在命令面板中运行 **Preferences: Keyboard Shortcuts**，或者写进设置文件：
@@ -197,6 +199,7 @@ macOS 磁盘映像由 `.github/workflows/macos.yml` 中的 **macOS build** 工�
 npm test                            # 编辑器、工作区与界面的测试
 cd src-tauri && cargo test          # 编码、搜索与文件的单元测试
 node scripts/smoke-native.mjs       # Windows：对已构建应用的端到端测试
+node scripts/bench-ui.mjs           # 已构建界面的耗时测量（先运行 npm run build）
 ```
 
 冒烟测试会启动真实的可执行文件，依次验证文件读写、编码、搜索、替换、分屏、宏、Markdown 预览、热退出和会话恢复。
@@ -213,17 +216,20 @@ node scripts/smoke-native.mjs       # Windows：对已构建应用的端到端�
 
 ```
 src/                 界面（TypeScript，未使用框架）
-  core/              后端桥接、工作区（文档、窗格、会话）、设置、命令、EditorConfig、后退/前进历史
-  updater.ts         检查、下载并安装更新
-  editor/            CodeMirror 配置、查找栏、书签、符号、宏、Markdown 渲染、语言识别、文本命令
-  ui/                编辑窗格、Markdown 预览、标签页、文件浏览器、搜索视图、命令面板、菜单、对话框、状态栏、快捷键编辑器、
-                     文件类型图标
+  core/              后端桥接、命令、设置、状态文件、路径、模糊匹配、语言识别、EditorConfig、后退/前进历史
+  ui/                基础组件：元素、菜单、对话框、选择器、虚拟列表、文件类型图标
+  editor/            CodeMirror 配置、查找栏、缩略图、书签、符号、宏、Markdown 渲染、文本命令
+  workspace/         打开的文档、窗格、会话、备份、项目文件
+  views/             窗口：菜单栏、标签页、文件浏览器、搜索、编辑区、命令面板、设置、状态栏
+  app/               所有命令、菜单、更新程序
   styles/            应用外观与配色主题（CSS 变量）
 src-tauri/src/       Rust 后端
   main.rs            文件读写、原子化写入、状态存储、单实例、启动参数
   text.rs            编码检测、解码与编码
   search.rs          文件索引、在文件中查找、在文件中替换
 ```
+
+`src/` 下的文件夹自下而上分层：模块只能引用本层及其下各层，由 `tests/architecture.test.ts` 检查。
 
 ## 路线图
 
@@ -240,7 +246,7 @@ Sublime Text。
 
 欢迎提交问题报告和 Pull Request。较大的改动请先开一个
 [issue](https://github.com/amemiya02/TextLite/issues) 讨论；提交前请运行 `npx tsc --noEmit`、
-`npm test` 和 `cargo test`。
+`npm test`、`cargo clippy` 和 `cargo test`。
 
 ## 致谢
 

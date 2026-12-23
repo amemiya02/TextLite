@@ -97,17 +97,20 @@ Notes for macOS:
 
 - Encoding detection for UTF-8, UTF-16, GBK, Shift JIS, Windows-125x and more. Reopen or save a
   file in another encoding from the status bar.
-- Line endings (LF / CRLF) are preserved and can be switched from the status bar.
-- Saves are atomic. A save that would lose characters in the target encoding is refused instead
-  of corrupting the file.
+- Line endings (LF, CRLF, CR) are preserved and can be switched from the status bar, which also
+  says so if a file mixes them.
+- Saves are atomic, and on Windows keep the attributes, permissions and alternate streams of the
+  file. A save that would lose characters in the target encoding is refused instead of corrupting
+  the file.
 - Files changed by another program reload automatically, or ask first if you have unsaved changes.
   Only the part that changed is replaced, and with the cursor at the end the view follows a
   growing log.
-- Large files open in a reduced mode (no highlighting or minimap) and stay responsive.
+- Large files open in a reduced mode (no highlighting) and stay responsive.
 
 ### Workflow
 
-- **Hot exit.** Quit at any time; unsaved buffers come back on the next launch.
+- **Hot exit.** Quit at any time; unsaved text comes back on the next launch, even if the session
+  file was lost.
 - **Session restore** loads tabs lazily, so startup time does not grow with the number of tabs.
 - **Go to File** (`Ctrl+P`) with fuzzy matching and `file:line` jumps.
 - **Go to Symbol** (`Ctrl+R`, or `@` in the palette): functions, classes, headings and sections
@@ -123,8 +126,7 @@ Notes for macOS:
 - Folder explorer with create, rename and delete (to the trash). The sidebar collapses to a slim
   icon rail with one click or `Ctrl+B`.
 - File-type icons in the explorer, tabs, Go to File and search results, for about 790 file
-  extensions and 920 well-known file names. **View > File Icons** or `"fileIcons": false` hides
-  them.
+  extensions and 920 well-known file names.
 - Tabs with drag reordering, and reopen closed tab.
 - Fourteen colour themes: TextLite Dark and Light, Monokai, Nord, Dracula, One Dark, Tokyo Night,
   Catppuccin Mocha and Latte, Gruvbox Dark, GitHub Dark and Light, Solarized Light and Rosé Pine
@@ -132,7 +134,10 @@ Notes for macOS:
 - Built-in updates: TextLite checks for a new version at startup, then downloads it, verifies its
   signature and installs it when you say so. Turn the check off with `"checkForUpdates": false`.
 - Single instance: opening a file from the shell reuses the running window.
-- Settings are a JSON file you edit in the editor (`Ctrl+,`).
+- Settings (`Ctrl+,`) in a searchable dialog that applies changes at once, or as a JSON file with
+  **Preferences: Edit Settings as JSON**.
+- Everything works from the keyboard, including the menus (`Alt` or `F10`), the tabs and the search
+  results.
 - Custom shortcuts: **Preferences: Keyboard Shortcuts** records a new key combination for any
   command, or edit `"keybindings"` in the settings file.
 
@@ -185,6 +190,7 @@ The table shows the Windows and Linux bindings. On macOS, `Cmd` generally takes 
 | Delete line / join lines | `Ctrl+Shift+K` / `Ctrl+J` |
 | Toggle sidebar / word wrap | `Ctrl+B` / `Alt+Z` |
 | Zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| Menu bar | `Alt` or `F10` |
 | Settings | `Ctrl+,` |
 
 These are the defaults. To change one, run **Preferences: Keyboard Shortcuts** from the command
@@ -230,6 +236,7 @@ The macOS disk image is built by the **macOS build** workflow in `.github/workfl
 npm test                            # editor, workspace and interface tests
 cd src-tauri && cargo test          # encoding, search and file unit tests
 node scripts/smoke-native.mjs       # Windows: end-to-end test of the built app
+node scripts/bench-ui.mjs           # timings of the built interface (after npm run build)
 ```
 
 The smoke test launches the real executable and drives it through file I/O, encodings, search,
@@ -248,19 +255,25 @@ working on the interface.
 
 ```
 src/                 UI (TypeScript, no framework)
-  core/              backend bridge, workspace (documents, panes, session), settings, commands,
-                     EditorConfig, back/forward history
-  updater.ts         update check, download and install
-  editor/            CodeMirror setup, find bar, bookmarks, symbols, macros, Markdown renderer,
-                     language detection, text commands
-  ui/                editor panes, Markdown preview, tabs, explorer, search view, palette, menus, dialogs, status bar,
-                     keyboard-shortcut editor, file-type icons
-  styles/            app chrome and colour themes (CSS variables)
+  core/              backend bridge, commands, settings, state files, paths, fuzzy matching,
+                     languages, EditorConfig, back/forward history
+  ui/                building blocks: elements, menus, dialogs, pickers, virtual list, file icons
+  editor/            CodeMirror setup, find bar, minimap, bookmarks, symbols, macros, Markdown
+                     renderer, text commands
+  workspace/         open documents, panes, session, backups, project files
+  views/             the window: menu bar, tabs, explorer, search, editor area, palette, settings,
+                     status bar
+  app/               every command, the menus, the updater
+  styles/            tokens and components (app.css), colour themes (themes.css)
 src-tauri/src/       Rust backend
   main.rs            file I/O, atomic writes, state store, single instance, launch arguments
   text.rs            encoding detection, decoding and encoding
   search.rs          file index, find in files, replace in files
 ```
+
+The folders of `src/` are layers, from the bottom up: a module imports only from its own layer and
+the ones before it. `tests/architecture.test.ts` checks this, and `tests/styles.test.ts` checks
+the contrast of every theme.
 
 ## Roadmap
 
@@ -277,7 +290,7 @@ Windows) is higher than that of Notepad++ or Sublime Text.
 
 Bug reports and pull requests are welcome. Please open an
 [issue](https://github.com/amemiya02/TextLite/issues) first for anything larger than a small
-fix, and run `npx tsc --noEmit`, `npm test` and `cargo test` before sending a change.
+fix, and run `npx tsc --noEmit`, `npm test`, `cargo clippy` and `cargo test` before sending a change.
 
 ## Acknowledgements
 

@@ -4,7 +4,7 @@
 
 import { EditorSelection, type StateEffect, type Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { filterItems, openQuickPick, type PickItem } from "./quickpick";
+import { filterItems, openQuickPick, type PickItem } from "../ui/quickpick";
 
 export interface Place {
   from: number;

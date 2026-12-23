@@ -1,91 +1,99 @@
-// User settings: typed defaults, validation, persistence and change events.
+// User settings. The schema below is the only place that knows about a setting: its
+// type, default and limits, the check on what is read from disk, and the settings
+// dialog all come from it.
 
-import { backend } from "./backend";
+import { loadState, saveState } from "./state";
 import { clamp, debounce, Emitter } from "./util";
 
-export interface Settings {
-  theme: string;
-  fontFamily: string;
-  fontSize: number;
-  lineHeight: number;
-  fontLigatures: boolean;
-  tabSize: number;
-  insertSpaces: boolean;
-  detectIndentation: boolean;
-  wordWrap: boolean;
-  lineNumbers: boolean;
-  minimap: boolean;
-  indentGuides: boolean;
-  renderWhitespace: boolean;
-  highlightActiveLine: boolean;
-  scrollPastEnd: boolean;
-  autoCloseBrackets: boolean;
-  autocomplete: boolean;
-  autoSave: "off" | "afterDelay" | "onFocusChange";
-  autoSaveDelay: number;
-  trimTrailingWhitespace: boolean;
-  insertFinalNewline: boolean;
-  editorConfig: boolean;
-  defaultEol: "auto" | "lf" | "crlf";
-  hotExit: boolean;
-  checkForUpdates: boolean;
-  showSidebar: boolean;
-  sidebarWidth: number;
-  showStatusBar: boolean;
-  showMenuBar: boolean;
-  fileIcons: boolean;
-  keybindings: Record<string, string>;
-}
-
-export const DEFAULT_FONT =
+const DEFAULT_FONT =
   '"Cascadia Code", "Cascadia Mono", "JetBrains Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
 
-export const defaults: Settings = {
-  theme: "auto",
-  fontFamily: DEFAULT_FONT,
-  fontSize: 14,
-  lineHeight: 1.55,
-  fontLigatures: false,
-  tabSize: 4,
-  insertSpaces: true,
-  detectIndentation: true,
-  wordWrap: false,
-  lineNumbers: true,
-  minimap: true,
-  indentGuides: true,
-  renderWhitespace: false,
-  highlightActiveLine: true,
-  scrollPastEnd: true,
-  autoCloseBrackets: true,
-  autocomplete: true,
-  autoSave: "off",
-  autoSaveDelay: 1000,
-  trimTrailingWhitespace: false,
-  insertFinalNewline: false,
-  editorConfig: true,
-  defaultEol: "auto",
-  hotExit: true,
-  checkForUpdates: true,
-  showSidebar: true,
-  sidebarWidth: 250,
-  showStatusBar: true,
-  showMenuBar: true,
-  fileIcons: true,
-  keybindings: {},
+export type SettingGroup = "Appearance" | "Editor" | "Files";
+
+interface Info {
+  /** Without a label a setting is not offered in the dialog: it has a control of its own. */
+  label?: string;
+  group?: SettingGroup;
+  hint?: string;
+}
+interface Flag extends Info {
+  kind: "flag";
+  value: boolean;
+}
+interface Num extends Info {
+  kind: "number";
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+}
+interface Text extends Info {
+  kind: "text";
+  value: string;
+}
+interface Choice<T extends string> extends Info {
+  kind: "choice";
+  value: T;
+  options: Record<T, string>;
+}
+interface Theme extends Info {
+  kind: "theme";
+  value: string;
+}
+interface Keys extends Info {
+  kind: "keys";
+  value: Record<string, string>;
+}
+
+const info = (group?: SettingGroup, label?: string, hint?: string): Info => ({ group, label, hint });
+const flag = (value: boolean, ...about: Parameters<typeof info>): Flag => ({ kind: "flag", value, ...info(...about) });
+const number = (value: number, [min, max, step]: [number, number, number], ...about: Parameters<typeof info>): Num => ({ kind: "number", value, min, max, step, ...info(...about) });
+const choice = <T extends string>(value: NoInfer<T>, options: Record<T, string>, ...about: Parameters<typeof info>): Choice<T> => ({ kind: "choice", value, options, ...info(...about) });
+
+export const schema = {
+  theme: { kind: "theme", value: "auto", ...info("Appearance", "Color theme") } as Theme,
+  fontFamily: { kind: "text", value: DEFAULT_FONT, ...info("Appearance", "Font", "The first one that is installed is used") } as Text,
+  fontSize: number(14, [8, 40, 1], "Appearance", "Font size"),
+  lineHeight: number(1.55, [1, 3, 0.05], "Appearance", "Line height"),
+  fontLigatures: flag(false, "Appearance", "Font ligatures", "Draw => and != as single symbols, if the font has them"),
+  minimap: flag(true, "Appearance", "Minimap"),
+  fileIcons: flag(true, "Appearance", "File icons"),
+  showStatusBar: flag(true, "Appearance", "Status bar"),
+  showMenuBar: flag(true, "Appearance", "Menu bar", "While hidden, Alt shows it"),
+  showSidebar: flag(true),
+  sidebarWidth: number(250, [150, 700, 1]),
+
+  tabSize: number(4, [1, 16, 1], "Editor", "Tab size"),
+  insertSpaces: flag(true, "Editor", "Indent with spaces"),
+  detectIndentation: flag(true, "Editor", "Detect indentation", "Follow what a file already uses"),
+  wordWrap: flag(false, "Editor", "Word wrap"),
+  lineNumbers: flag(true, "Editor", "Line numbers"),
+  indentGuides: flag(true, "Editor", "Indent guides"),
+  renderWhitespace: flag(false, "Editor", "Show whitespace"),
+  highlightActiveLine: flag(true, "Editor", "Highlight current line"),
+  scrollPastEnd: flag(true, "Editor", "Scroll past the end"),
+  autoCloseBrackets: flag(true, "Editor", "Close brackets and quotes"),
+  autocomplete: flag(true, "Editor", "Suggestions while typing"),
+
+  autoSave: choice("off", { off: "Off", afterDelay: "After a delay", onFocusChange: "When the window loses focus" }, "Files", "Save automatically", "Files that already have a name"),
+  autoSaveDelay: number(1000, [200, 60000, 100], "Files", "Delay before saving (ms)"),
+  trimTrailingWhitespace: flag(false, "Files", "Trim trailing whitespace on save"),
+  insertFinalNewline: flag(false, "Files", "End files with a newline on save"),
+  editorConfig: flag(true, "Files", "Use .editorconfig files", "Their rules win over these settings"),
+  defaultEol: choice("auto", { auto: "Same as the system", lf: "LF (Unix, macOS)", crlf: "CRLF (Windows)" }, "Files", "Line endings of new files"),
+  hotExit: flag(true, "Files", "Keep unsaved text when closing", "Otherwise you are asked to save it"),
+  checkForUpdates: flag(true, "Files", "Check for updates at startup"),
+  keybindings: { kind: "keys", value: {} } as Keys,
 };
 
-const RANGES: Partial<Record<keyof Settings, [number, number]>> = {
-  fontSize: [8, 40],
-  lineHeight: [1, 3],
-  tabSize: [1, 16],
-  autoSaveDelay: [200, 60000],
-  sidebarWidth: [150, 700],
-};
+type Schema = typeof schema;
+export type SettingKey = keyof Schema;
+export type Settings = { [K in SettingKey]: Schema[K]["value"] };
+export type FlagKey = { [K in SettingKey]: Settings[K] extends boolean ? K : never }[SettingKey];
 
-const ENUMS: Partial<Record<keyof Settings, readonly string[]>> = {
-  autoSave: ["off", "afterDelay", "onFocusChange"],
-  defaultEol: ["auto", "lf", "crlf"],
-};
+const KEYS = Object.keys(schema) as SettingKey[];
+const defaultSettings = (): Settings => ({ ...Object.fromEntries(KEYS.map((key) => [key, schema[key].value])), keybindings: {} }) as unknown as Settings;
+export const defaults: Readonly<Settings> = defaultSettings();
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -99,58 +107,78 @@ function stringMap(input: Record<string, unknown>): Record<string, string> {
   return out;
 }
 
-const same = (a: unknown, b: unknown) =>
-  a === b || (a != null && b != null && typeof a === "object" && typeof b === "object" && JSON.stringify(a) === JSON.stringify(b));
+function accepted(key: SettingKey, value: unknown): unknown {
+  const spec: Flag | Num | Text | Choice<string> | Theme | Keys = schema[key];
+  if (typeof value !== typeof spec.value) return undefined;
+  switch (spec.kind) {
+    case "number":
+      return Number.isFinite(value) ? clamp(value as number, spec.min, spec.max) : undefined;
+    case "choice":
+      return Object.hasOwn(spec.options, value as string) ? value : undefined;
+    case "keys":
+      return value && !Array.isArray(value) ? stringMap(value as Record<string, unknown>) : undefined;
+    case "flag":
+      return value;
+    default:
+      return (value as string).trim() ? value : undefined;
+  }
+}
 
-/** Returns a complete, valid Settings object (never sharing mutable refs with `defaults`). */
+/** A complete, valid Settings object made from whatever was read. */
 export function sanitize(input: unknown): Settings {
-  const out: Record<string, unknown> = { ...defaults, keybindings: {} };
+  const out: Record<string, unknown> = defaultSettings();
   if (input && typeof input === "object") {
-    for (const key of Object.keys(defaults) as (keyof Settings)[]) {
-      const value = (input as Record<string, unknown>)[key];
-      const fallback = defaults[key];
-      if (typeof value !== typeof fallback) continue;
-      if (typeof fallback === "object") {
-        if (value && !Array.isArray(value)) out[key] = stringMap(value as Record<string, unknown>);
-      } else if (typeof value === "number") {
-        if (!Number.isFinite(value)) continue;
-        const range = RANGES[key];
-        out[key] = range ? clamp(value, range[0], range[1]) : value;
-      } else if (typeof value === "string") {
-        const allowed = ENUMS[key];
-        if ((allowed && !allowed.includes(value)) || !value.trim()) continue;
-        out[key] = value;
-      } else {
-        out[key] = value;
-      }
+    for (const key of KEYS) {
+      const value = accepted(key, (input as Record<string, unknown>)[key]);
+      if (value !== undefined) out[key] = value;
     }
   }
   return out as unknown as Settings;
 }
 
+const same = (a: unknown, b: unknown) => a === b || (typeof a === "object" && JSON.stringify(a) === JSON.stringify(b));
+
 const STATE_KEY = "settings.json";
+const UNREADABLE_KEY = "settings.unreadable.json";
 
 class SettingsStore {
-  private current: Settings = { ...defaults, keybindings: {} };
-  private readonly events = new Emitter<{ change: (keyof Settings)[] }>();
+  private current: Settings = defaultSettings();
+  private readonly events = new Emitter<{ change: SettingKey[] }>();
+  /** Set if the file is there but could not be read: then it must not be overwritten. */
+  private untouchable = false;
   private readonly persist = debounce(() => {
-    void backend.saveState(STATE_KEY, JSON.stringify(this.current, null, 2)).catch(console.error);
+    if (!this.untouchable) void saveState(STATE_KEY, JSON.stringify(this.current, null, 2)).catch(console.error);
   }, 300);
 
   get value(): Readonly<Settings> {
     return this.current;
   }
 
-  get<K extends keyof Settings>(key: K): Settings[K] {
+  get<K extends SettingKey>(key: K): Settings[K] {
     return this.current[key];
   }
 
-  async load(): Promise<void> {
+  /**
+   * Resolves to what is wrong with the settings file, if anything. Of a damaged one a copy
+   * is kept, since the next change overwrites it. One that cannot be read stays as it is.
+   */
+  async load(): Promise<{ damaged: string | null } | null> {
+    let raw: string | null;
     try {
-      const raw = await backend.loadState(STATE_KEY);
-      if (raw) this.current = sanitize(JSON.parse(raw));
+      raw = await loadState(STATE_KEY);
+      this.untouchable = false;
     } catch (e) {
       console.warn("Could not load settings, using defaults", e);
+      this.untouchable = true;
+      return { damaged: null };
+    }
+    if (!raw) return null;
+    try {
+      this.current = sanitize(JSON.parse(raw));
+      return null;
+    } catch {
+      await saveState(UNREADABLE_KEY, raw).catch(console.error);
+      return { damaged: raw };
     }
   }
 
@@ -158,20 +186,25 @@ class SettingsStore {
     this.replace({ ...this.current, ...patch });
   }
 
-  toggle(key: { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings]): void {
+  toggle(key: FlagKey): void {
     this.set({ [key]: !this.current[key] } as Partial<Settings>);
+  }
+
+  /** Puts everything back to its default, except the keyboard shortcuts: they are the user's own work. */
+  reset(): void {
+    this.replace({ keybindings: this.current.keybindings });
   }
 
   replace(next: unknown): void {
     const clean = sanitize(next);
-    const changed = (Object.keys(defaults) as (keyof Settings)[]).filter((k) => !same(clean[k], this.current[k]));
+    const changed = KEYS.filter((key) => !same(clean[key], this.current[key]));
     if (changed.length === 0) return;
     this.current = clean;
     this.persist();
     this.events.emit("change", changed);
   }
 
-  onChange(fn: (changed: (keyof Settings)[]) => void): () => void {
+  onChange(fn: (changed: SettingKey[]) => void): () => void {
     return this.events.on("change", fn);
   }
 

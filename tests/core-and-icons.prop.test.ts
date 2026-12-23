@@ -1,21 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { EditorState, Text } from "@codemirror/state";
+import { EditorState, Text, type TransactionSpec } from "@codemirror/state";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { createWebBackend } from "../src/core/backend.web";
 import { defaults, sanitize } from "../src/core/settings";
-import {
-  buildFileIndex,
-  fuzzyPathScore,
-  fuzzyScore,
-  highlighted,
-  isInside,
-  normPath,
-  relativeTo,
-  replacePathPrefix,
-  searchFileIndex,
-} from "../src/core/util";
+import { buildFileIndex, fuzzyPathScore, fuzzyScore, searchFileIndex } from "../src/core/fuzzy";
+import { isInside, normPath, relativeTo, replacePathPrefix } from "../src/core/paths";
+import { highlighted } from "../src/ui/dom";
 import { convertIndentation, toLowerCase, toTitleCase, toUpperCase, trimTrailingWhitespaceChanges } from "../src/editor/textCommands";
 import { fileIcon, iconForName, loadFileIcons } from "../src/ui/fileIcons";
 import { ICONS, LIGHT_ICONS } from "../src/ui/fileIcons.data";
@@ -223,7 +215,7 @@ describe("core utils, settings, icons, textCommands & web backend property tests
       ["hello world", toTitleCase, "hello World"],
     ] as const) {
       let state = EditorState.create({ doc, selection: { anchor: doc.length } });
-      fn({ state, dispatch(tr) { state = state.update(tr).state; } } as never);
+      fn({ state, dispatch(tr: TransactionSpec) { state = state.update(tr).state; } } as never);
       expect(state.doc.toString()).toBe(expected);
       expect(state.selection.main.head).toBeLessThanOrEqual(state.doc.length);
       if (doc === "İ") expect(state.selection.main.head).toBe(expected.length);
@@ -231,9 +223,9 @@ describe("core utils, settings, icons, textCommands & web backend property tests
 
     // convertIndentation round-trip (tabs -> spaces -> tabs)
     let st = EditorState.create({ doc: "\t\tfoo\n\t  bar\nbaz" });
-    convertIndentation({ state: st, dispatch(tr) { st = st.update(tr).state; } } as never, true, 4);
+    convertIndentation({ state: st, dispatch(tr: TransactionSpec) { st = st.update(tr).state; } } as never, true, 4);
     expect(st.doc.toString()).toBe("        foo\n      bar\nbaz");
-    convertIndentation({ state: st, dispatch(tr) { st = st.update(tr).state; } } as never, false, 4);
+    convertIndentation({ state: st, dispatch(tr: TransactionSpec) { st = st.update(tr).state; } } as never, false, 4);
     expect(st.doc.toString()).toBe("\t\tfoo\n\t  bar\nbaz");
   });
 

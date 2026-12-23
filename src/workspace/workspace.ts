@@ -1,112 +1,36 @@
-// Workspace: owns open documents, the editor panes that show them, project folder,
-// hot-exit backups, session persistence, and the indexed project file list.
+// The workspace: open documents and what happens to them (opening, saving, closing,
+// watching the disk), the folder, and the session that comes back at the next start.
 
-import { closeCompletion } from "@codemirror/autocomplete";
-import { historyField, isolateHistory, redo, undo } from "@codemirror/commands";
-import {
-  Annotation,
-  EditorSelection,
-  Text,
-  Transaction,
-  type ChangeSpec,
-  type EditorState,
-  type StateEffect,
-  type TransactionSpec,
-} from "@codemirror/state";
+import { redo, undo } from "@codemirror/commands";
+import { EditorSelection, Text, Transaction, type ChangeSpec, type EditorState, type TransactionSpec } from "@codemirror/state";
 import { EditorView, type Command, type ViewUpdate } from "@codemirror/view";
-import { bookmarkLines, bookmarksChanged, isBookmarkEffect, withBookmarks } from "../editor/bookmarks";
-import { cmp, createState, detectIndent, historyFrom, initEditor, mirrorState, settingsEffects, type DocConfig } from "../editor/extensions";
-import { detectLanguage, findLanguage, PLAIN } from "../editor/languages";
+import { backend, type Eol, type OpenedFile } from "../core/backend";
+import { resolveEditorConfig, type EditorConfigProps } from "../core/editorconfig";
+import type { FileIndex } from "../core/fuzzy";
+import { detectLanguage, findLanguage, PLAIN } from "../core/languages";
+import { NavigationHistory, type Visit } from "../core/navigation";
+import { basename, isInside, joinPath, normPath, replacePathPrefix, samePath } from "../core/paths";
+import { settings } from "../core/settings";
+import { loadState, saveState, stateSettled } from "../core/state";
+import { currentTheme } from "../core/themes";
+import { clamp, debounce, Emitter, errorMessage, isWindows } from "../core/util";
+import { bookmarkLines, bookmarksChanged, withBookmarks } from "../editor/bookmarks";
+import { cmp, createState, detectIndent, initEditor, settingsEffects, type DocConfig } from "../editor/extensions";
 import { trimTrailingWhitespaceChanges } from "../editor/textCommands";
-import { currentTheme } from "../themes";
 import { confirmDialog, toast } from "../ui/dialogs";
-import { backend, type Eol, type OpenedFile } from "./backend";
-import { resolveEditorConfig, type EditorConfigProps } from "./editorconfig";
-import { NavigationHistory, type Visit } from "./navigation";
-import { settings } from "./settings";
-import {
-  basename,
-  buildFileIndex,
-  clamp,
-  debounce,
-  Emitter,
-  errorMessage,
-  h,
-  isWindows,
-  joinPath,
-  normPath,
-  replacePathPrefix,
-  samePath,
-  type FileIndex,
-} from "./util";
+import { dropBackup, listBackups, readBackup, scheduleBackup, writeBackup } from "./backups";
+import { changedRegion, cursorOf, LARGE_CHARS, LINE_BREAKS, toText, type Doc } from "./doc";
+import { Panes, type Pane } from "./panes";
+import { ProjectFiles } from "./projectFiles";
+import { readSession, writeSession, type SplitDirection } from "./session";
 
-const LARGE_CHARS = 4_000_000;
 const SESSION_KEY = "session.json";
-const LINE_BREAK = /\r\n?|\n/;
+/** How long closing the window waits for files that are being written. */
+const SAVE_PATIENCE_MS = 3000;
 const MAX_RECENT = 20;
-const backupKey = (id: string) => `backup-${id}`;
-const toText = (s: string) => Text.of(s.split(LINE_BREAK));
-
-/** Marks a change that was copied from the other pane showing the same document. */
-const fromTwin = Annotation.define<boolean>();
-
-/** The single changed region between two texts, or null when they are the same. */
-export function changedRegion(before: string, after: string): { from: number; to: number; insert: string } | null {
-  if (before === after) return null;
-  const shorter = Math.min(before.length, after.length);
-  let start = 0;
-  while (start < shorter && before.charCodeAt(start) === after.charCodeAt(start)) start++;
-  let end = 0;
-  while (end < shorter - start && before.charCodeAt(before.length - 1 - end) === after.charCodeAt(after.length - 1 - end)) end++;
-  // Keep surrogate pairs whole.
-  if (start > 0 && (before.charCodeAt(start - 1) & 0xfc00) === 0xd800) start--;
-  if (end > 0 && (before.charCodeAt(before.length - end) & 0xfc00) === 0xdc00) end--;
-  return { from: start, to: before.length - end, insert: after.slice(start, after.length - end) };
-}
-
-export interface Doc {
-  id: string;
-  kind: "file" | "settings";
-  path: string | null;
-  name: string;
-  state: EditorState | null;
-  saved: Text | null;
-  dirty: boolean;
-  metaDirty: boolean;
-  encoding: string;
-  bom: boolean;
-  encodingForced: boolean;
-  eol: Eol;
-  mtime: number;
-  conflictMtime: number;
-  readonly: boolean;
-  language: string;
-  languageLocked: boolean;
-  indentSize: number;
-  insertSpaces: boolean;
-  indentLocked: boolean;
-  editorConfig: EditorConfigProps;
-  large: boolean;
-  scroll: StateEffect<unknown> | null;
-  missing: boolean;
-  unsavedNew: boolean;
-  saving: boolean;
-  restore: { cursor: number; hasBackup: boolean; bookmarks?: number[] } | null;
-  loading?: Promise<boolean> | null;
-  backupTimer?: ReturnType<typeof setTimeout>;
-  autoSaveTimer?: ReturnType<typeof setTimeout>;
-}
-
-/** An editor area. With the window split there are two, and they may show the same document. */
-export interface Pane {
-  readonly el: HTMLElement;
-  readonly view: EditorView;
-  doc: Doc | null;
-  /** True for the second view of a document: the other pane, the focused one if any, keeps its state and history. */
-  mirror: boolean;
-}
-
-export type SplitDirection = "row" | "column";
+const MAX_CLOSED = 50;
+/** For what a pane shows while it has no document. */
+const EMPTY_CONFIG: DocConfig = { indentSize: 4, insertSpaces: true, large: true, readOnly: true };
 
 export interface RevealTarget {
   line: number;
@@ -122,21 +46,8 @@ interface SaveOptions {
 
 export interface OpenOptions extends Partial<RevealTarget> {
   encoding?: string;
-}
-
-interface SessionTab {
-  id: string;
-  path: string | null;
-  name: string;
-  dirty: boolean;
-  cursor: number;
-  encoding: string;
-  bom: boolean;
-  encodingForced: boolean;
-  eol: Eol;
-  metaDirty?: boolean;
-  language: string | null;
-  bookmarks?: number[];
+  /** Where to put the cursor if the file was not open yet. */
+  cursor?: number;
 }
 
 type WorkspaceEvents = {
@@ -159,22 +70,19 @@ class Workspace {
   folder: string | null = null;
   recentFiles: string[] = [];
   recentFolders: string[] = [];
-  panes: Pane[] = [];
-  splitDirection: SplitDirection = "row";
   uiState: Record<string, unknown> = {};
   onContextMenu: ((event: MouseEvent, view: EditorView) => void) | null = null;
 
-  private focused!: Pane;
-  private area!: HTMLElement;
+  private area!: Panes;
   private stage: EditorView | null = null;
   private readonly trail = new NavigationHistory();
   private travelling = false;
-  private closed: string[] = [];
-  private emptyState!: EditorState;
+  private closed: { path: string; cursor: number }[] = [];
   private idCounter = 0;
   private checkingDisk = false;
-  private index: FileIndex | null = null;
-  private indexing: Promise<void> | null = null;
+  /** The session file is there but could not be read: then it must not be overwritten. */
+  private sessionUnreadable = false;
+  private readonly files = new ProjectFiles(() => this.events.emit("index", undefined));
 
   readonly touchSession = debounce(() => void this.persistSession().catch(console.error), 400);
 
@@ -185,18 +93,24 @@ class Workspace {
       undo: (v) => this.stepHistory(v, undo),
       redo: (v) => this.stepHistory(v, redo),
     });
-    this.emptyState = createState("", settings.value, { indentSize: 4, insertSpaces: true, large: true, readOnly: true }, currentTheme().dark);
-    this.area = area;
-    this.focused = this.addPane();
+    this.area = new Panes(area, createState("", settings.value, EMPTY_CONFIG, currentTheme().dark), (pane) => this.focusPane(pane));
+  }
+
+  get panes(): readonly Pane[] {
+    return this.area.list;
+  }
+
+  get splitDirection(): SplitDirection {
+    return this.area.direction;
+  }
+
+  get focusedPane(): Pane {
+    return this.area.focused;
   }
 
   /** The editor commands act on: the focused pane, or the stage while a macro plays. */
   get view(): EditorView {
-    return this.stage ?? this.focused.view;
-  }
-
-  get focusedPane(): Pane {
-    return this.focused;
+    return this.stage ?? this.focusedPane.view;
   }
 
   /** Runs editor commands against another view for the duration of `fn`. */
@@ -218,13 +132,13 @@ class Workspace {
       if (update.docChanged) {
         this.trail.edited(doc.id, update.changes, (pos) => update.state.doc.lineAt(pos).number);
         this.refreshDirty(doc);
-        this.scheduleBackup(doc);
+        scheduleBackup(doc);
         this.scheduleAutoSave(doc);
         this.events.emit("text", doc);
       }
       if (bookmarksChanged(update.startState, update.state)) this.touchSession();
     }
-    if (pane !== this.focused || !(update.docChanged || update.selectionSet)) return;
+    if (pane !== this.focusedPane || !(update.docChanged || update.selectionSet)) return;
     this.events.emit("cursor", undefined);
     // Moves without a user event are previews: they are not places the user went to.
     if (update.transactions.some((tr) => tr.annotation(Transaction.userEvent))) this.recordVisit(pane);
@@ -232,127 +146,19 @@ class Workspace {
 
   // ---- panes ----------------------------------------------------------------
 
-  private addPane(before = false): Pane {
-    const el = h("div", { class: "editor-pane" });
-    const pane: Pane = {
-      el,
-      doc: null,
-      mirror: false,
-      view: new EditorView({
-        parent: el,
-        state: this.emptyState,
-        dispatchTransactions: (trs, view) => {
-          view.update(trs);
-          this.copyToTwin(pane, trs);
-        },
-      }),
-    };
-    el.addEventListener("focusin", () => this.focusPane(pane));
-    if (before) {
-      this.area.prepend(el);
-      this.panes.unshift(pane);
-    } else {
-      this.area.append(el);
-      this.panes.push(pane);
-    }
-    return pane;
-  }
-
-  /** The other pane, if it shows the same document. */
-  private twinOf(pane: Pane): Pane | null {
-    return pane.doc ? (this.panes.find((p) => p !== pane && p.doc === pane.doc) ?? null) : null;
-  }
-
-  private copyToTwin(pane: Pane, transactions: readonly Transaction[]): void {
-    const twin = this.twinOf(pane);
-    if (!twin) return;
-    for (const tr of transactions) {
-      const effects = tr.effects.filter(isBookmarkEffect);
-      if (tr.annotation(fromTwin) || (!tr.docChanged && !effects.length)) continue;
-      const annotations: Annotation<unknown>[] = [fromTwin.of(true)];
-      const { length } = twin.view.state.doc;
-      if (length !== tr.changes.length) {
-        // Never expected, but a pane that shows something else than what is saved would lose text.
-        console.error("The two panes were out of step");
-        twin.view.dispatch({ changes: { from: 0, to: length, insert: pane.view.state.doc }, annotations, filter: false });
-        return;
-      }
-      const userEvent = tr.annotation(Transaction.userEvent);
-      // Nobody types in the other pane, so it must not offer completions.
-      if (userEvent && !tr.isUserEvent("input.type")) annotations.push(Transaction.userEvent.of(userEvent));
-      if (tr.annotation(Transaction.addToHistory) === false) annotations.push(Transaction.addToHistory.of(false));
-      const isolate = tr.annotation(isolateHistory);
-      if (isolate) annotations.push(isolateHistory.of(isolate));
-      // Unfiltered: what reacts to typing (such as re-indenting after a brace) has already done so.
-      twin.view.dispatch({ changes: tr.changes, effects, annotations, filter: false });
-    }
-  }
-
   private stepHistory(view: EditorView, command: Command): void {
     const pane = this.panes.find((p) => p.view === view);
-    if (pane?.mirror) this.takeOver(pane);
+    if (pane) this.area.takeOver(pane);
     command(view);
   }
 
   undo = (view = this.view): void => this.stepHistory(view, undo);
   redo = (view = this.view): void => this.stepHistory(view, redo);
 
-  /** Puts a loaded document in a pane. */
-  private show(pane: Pane, doc: Doc): void {
-    this.clearPane(pane);
-    const owner = this.panes.find((p) => p !== pane && p.doc === doc);
-    pane.doc = doc;
-    pane.mirror = !!owner;
-    const { view } = pane;
-    view.setState(owner ? mirrorState(doc.state!) : doc.state!);
-    const scroll = owner ? owner.view.scrollSnapshot() : doc.scroll;
-    if (scroll) {
-      view.dispatch({ effects: scroll });
-    } else {
-      view.scrollDOM.scrollTop = 0;
-      view.scrollDOM.scrollLeft = 0;
-      const head = doc.state!.selection.main.head;
-      if (head > 0) view.dispatch({ effects: EditorView.scrollIntoView(head, { y: "center" }) });
-    }
-    this.events.emit("panes", undefined);
-  }
-
-  /** Takes the document out of a pane, keeping its state for the next time it is shown. */
-  private clearPane(pane: Pane): void {
-    const { doc, view } = pane;
-    if (!doc) return;
-    // Its timer would run into the next state otherwise.
-    closeCompletion(view);
-    const twin = this.twinOf(pane);
-    if (twin && !pane.mirror) this.takeOver(twin);
-    if (!pane.mirror) {
-      doc.state = view.state;
-      doc.scroll = view.scrollSnapshot();
-    }
-    pane.doc = null;
-    pane.mirror = false;
-  }
-
-  /**
-   * Makes a mirror the owner of its document by moving the undo history to it. The
-   * history remembers cursors, so it has to be with the pane that is being edited.
-   */
-  private takeOver(pane: Pane): void {
-    const owner = this.twinOf(pane);
-    if (!owner) return;
-    // Setting the selection makes the history note it, so that redo returns to the edit and not to this pane's cursor.
-    const { state } = owner.view;
-    const past = state.update({ selection: state.selection }).state.field(historyField, false);
-    owner.mirror = true;
-    owner.view.dispatch({ effects: cmp.history.reconfigure([]) });
-    pane.mirror = false;
-    pane.view.dispatch({ effects: cmp.history.reconfigure(historyFrom(past)) });
-  }
-
   focusPane(pane: Pane): void {
-    if (this.focused === pane || !this.panes.includes(pane)) return;
-    this.focused = pane;
-    if (pane.mirror) this.takeOver(pane);
+    if (this.focusedPane === pane || !this.panes.includes(pane)) return;
+    this.area.focused = pane;
+    this.area.takeOver(pane);
     this.active = pane.doc;
     this.events.emit("active", this.active);
     this.events.emit("cursor", undefined);
@@ -361,7 +167,7 @@ class Workspace {
   }
 
   focusOtherPane(): void {
-    const other = this.panes.find((p) => p !== this.focused);
+    const other = this.area.other(this.focusedPane);
     if (!other) return;
     this.focusPane(other);
     other.view.focus();
@@ -370,13 +176,13 @@ class Workspace {
   /** Splits the window, turns an existing split the other way, or ends it. */
   async toggleSplit(direction: SplitDirection): Promise<void> {
     if (this.panes.length > 1) {
-      if (this.splitDirection === direction) return this.removePane(this.panes.find((p) => p !== this.focused)!);
-      this.splitDirection = direction;
+      if (this.splitDirection === direction) return this.removePane(this.area.other(this.focusedPane)!);
+      this.area.direction = direction;
       this.events.emit("panes", undefined);
       this.touchSession();
-    } else if (this.focused.doc) {
-      this.splitDirection = direction;
-      await this.openBeside(this.focused.doc);
+    } else if (this.focusedPane.doc) {
+      this.area.direction = direction;
+      await this.openBeside(this.focusedPane.doc);
     }
   }
 
@@ -387,23 +193,25 @@ class Workspace {
       return;
     }
     if (!this.docs.includes(doc)) return;
-    const pane = this.panes.find((p) => p !== this.focused) ?? this.addPane();
+    const pane = this.area.other(this.focusedPane) ?? this.area.add();
     if (pane.doc !== doc) this.show(pane, doc);
     this.focusPane(pane);
     pane.view.focus();
   }
 
   removePane(pane: Pane): void {
-    const other = this.panes.find((p) => p !== pane);
+    const other = this.area.other(pane);
     if (!other) return;
-    this.clearPane(pane);
-    this.panes = [other];
+    this.area.remove(pane);
     this.focusPane(other);
-    pane.view.destroy();
-    pane.el.remove();
     this.events.emit("panes", undefined);
     this.touchSession();
     other.view.focus();
+  }
+
+  private show(pane: Pane, doc: Doc): void {
+    this.area.show(pane, doc);
+    this.events.emit("panes", undefined);
   }
 
   // ---- back and forward -----------------------------------------------------
@@ -429,11 +237,12 @@ class Workspace {
       let doc = this.docs.find((d) => d.id === place.docId) ?? this.docs.find((d) => samePath(d.path, place.path)) ?? null;
       if (doc) await this.activate(doc);
       else if (place.path) doc = await this.openPath(place.path);
-      if (!doc || doc !== this.focused.doc) return;
+      if (!doc || doc !== this.focusedPane.doc) return;
       place.docId = doc.id;
-      const pos = Math.min(place.pos, this.view.state.doc.length);
-      this.view.dispatch({ selection: EditorSelection.cursor(pos), effects: EditorView.scrollIntoView(pos, { y: "center" }), userEvent: "select" });
-      this.view.focus();
+      const { view } = this.focusedPane;
+      const pos = Math.min(place.pos, view.state.doc.length);
+      view.dispatch({ selection: EditorSelection.cursor(pos), effects: EditorView.scrollIntoView(pos, { y: "center" }), userEvent: "select" });
+      view.focus();
     } finally {
       this.travelling = false;
     }
@@ -454,9 +263,11 @@ class Workspace {
     return setting === "auto" ? (isWindows ? "crlf" : "lf") : setting;
   }
 
+  private newId = (): string => `${Date.now().toString(36)}-${(this.idCounter++).toString(36)}`;
+
   private makeDoc(init: Partial<Doc> & { name: string }): Doc {
     return {
-      id: `${Date.now().toString(36)}-${(this.idCounter++).toString(36)}`,
+      id: this.newId(),
       kind: "file",
       path: null,
       state: null,
@@ -467,6 +278,7 @@ class Workspace {
       bom: false,
       encodingForced: false,
       eol: this.defaultEol(),
+      mixedEol: false,
       mtime: 0,
       conflictMtime: 0,
       readonly: false,
@@ -480,8 +292,9 @@ class Workspace {
       scroll: null,
       missing: false,
       unsavedNew: false,
-      saving: false,
+      saving: null,
       restore: null,
+      loading: null,
       ...init,
     };
   }
@@ -545,6 +358,7 @@ class Workspace {
     doc.encoding = file.encoding;
     doc.bom = file.bom;
     if (file.eol) doc.eol = file.eol;
+    doc.mixedEol = file.mixedEol;
     doc.mtime = file.mtime;
     doc.readonly = file.readonly;
     doc.missing = false;
@@ -557,18 +371,11 @@ class Workspace {
 
   applyTransaction(doc: Doc, spec: TransactionSpec): void {
     if (!doc.state) return;
-    const owner = this.panes.find((p) => p.doc === doc && !p.mirror);
-    if (owner) {
-      owner.view.dispatch(spec);
-      // Text and bookmarks reach a second view on their own; its configuration does not.
-      const effects = ([spec.effects ?? []] as (StateEffect<unknown> | readonly StateEffect<unknown>[])[]).flat().filter((e) => !isBookmarkEffect(e));
-      if (effects.length) this.twinOf(owner)?.view.dispatch({ effects });
-    } else {
-      const tr = doc.state.update(spec);
-      doc.state = tr.state;
-      if (tr.docChanged) this.trail.edited(doc.id, tr.changes, (pos) => tr.state.doc.lineAt(pos).number);
-      if (spec.changes) this.refreshDirty(doc);
-    }
+    if (this.area.dispatch(doc, spec)) return;
+    const tr = doc.state.update(spec);
+    doc.state = tr.state;
+    if (tr.docChanged) this.trail.edited(doc.id, tr.changes, (pos) => tr.state.doc.lineAt(pos).number);
+    if (spec.changes) this.refreshDirty(doc);
   }
 
   private async resolveLanguage(doc: Doc): Promise<void> {
@@ -617,7 +424,7 @@ class Workspace {
       this.applyTransaction(doc, { effects: settingsEffects(settings.value, this.config(doc), dark) });
     }
     for (const { doc, view } of this.panes) {
-      if (!doc) view.dispatch({ effects: settingsEffects(settings.value, { indentSize: 4, insertSpaces: true, large: true, readOnly: true }, dark) });
+      if (!doc) view.dispatch({ effects: settingsEffects(settings.value, EMPTY_CONFIG, dark) });
       view.requestMeasure();
     }
     this.events.emit("cursor", undefined);
@@ -626,15 +433,12 @@ class Workspace {
   // ---- opening --------------------------------------------------------------
 
   newFile(text = ""): Doc {
-    const used = new Set(this.docs.filter((d) => !d.path).map((d) => d.name));
-    let n = 1;
-    while (used.has(`Untitled-${n}`)) n++;
-    const doc = this.makeDoc({ name: `Untitled-${n}` });
+    const doc = this.makeDoc({ name: this.untitledName() });
     this.setContent(doc, text);
     if (text) {
       doc.saved = Text.empty;
       doc.dirty = true;
-      this.scheduleBackup(doc);
+      scheduleBackup(doc);
     }
     this.insert(doc);
     void this.activate(doc);
@@ -646,7 +450,7 @@ class Workspace {
     const index = current ? this.docs.indexOf(current) : -1;
     const pristine =
       current &&
-      !this.panes.some((p) => p !== this.focused && p.doc === current) &&
+      !this.panes.some((p) => p !== this.focusedPane && p.doc === current) &&
       !current.path &&
       !current.dirty &&
       current.kind === "file" &&
@@ -654,7 +458,7 @@ class Workspace {
       bookmarkLines(current.state).length === 0;
     if (pristine && doc.path) {
       this.docs.splice(index, 1, doc);
-      if (this.focused.doc === current) this.focused.doc = null;
+      if (this.focusedPane.doc === current) this.focusedPane.doc = null;
       this.active = null;
     } else {
       this.docs.splice(index < 0 ? this.docs.length : index + 1, 0, doc);
@@ -692,6 +496,7 @@ class Workspace {
         doc = this.makeDoc({ path, name: basename(path), encodingForced: !!options.encoding, editorConfig });
         this.applyFileMeta(doc, file);
         this.setContent(doc, file.text);
+        if (options.cursor) doc.state = doc.state!.update({ selection: { anchor: Math.min(options.cursor, doc.state!.doc.length) } }).state;
         this.insert(doc);
         this.addRecent(this.recentFiles, path);
         if (file.lossy) {
@@ -745,10 +550,10 @@ class Workspace {
   async setFolder(folder: string | null): Promise<void> {
     if (samePath(folder, this.folder)) return;
     this.folder = folder;
-    this.index = null;
+    this.files.clear();
     if (folder) {
       this.addRecent(this.recentFolders, folder);
-      void this.refreshFileIndex();
+      void this.files.refresh(folder);
     }
     this.events.emit("folder", folder);
     if (folder) this.events.emit("folderOpened", folder);
@@ -769,7 +574,7 @@ class Workspace {
   async activate(doc: Doc, focus = true): Promise<void> {
     if (!this.docs.includes(doc)) return;
     // A document that is already visible is brought to the front where it is.
-    const visible = this.focused.doc === doc ? this.focused : this.panes.find((p) => p.doc === doc);
+    const visible = this.focusedPane.doc === doc ? this.focusedPane : this.area.showing(doc)[0];
     if (visible) {
       this.focusPane(visible);
       if (this.active !== doc) {
@@ -779,7 +584,7 @@ class Workspace {
       if (focus) visible.view.focus();
       return;
     }
-    const pane = this.focused;
+    const pane = this.focusedPane;
     this.active = doc;
     this.events.emit("active", doc);
     const loaded = await this.ensureLoaded(doc);
@@ -789,11 +594,11 @@ class Workspace {
       await this.close(doc, { force: true });
     }
     if (!this.docs.includes(doc)) return this.refillPane(pane, 0);
-    if (this.focused === pane && this.active === doc) {
+    if (this.focusedPane === pane && this.active === doc) {
       this.present(pane, doc, focus);
-    } else if (this.panes.includes(pane) && !pane.doc && !(pane === this.focused && this.active)) {
+    } else if (this.panes.includes(pane) && !pane.doc && !(pane === this.focusedPane && this.active)) {
       // The focus moved meanwhile, but this pane still has nothing to show.
-      if (this.panes.some((p) => p.doc === doc)) await this.refillPane(pane, 0);
+      if (this.area.isShown(doc)) await this.refillPane(pane, 0);
       else this.present(pane, doc, focus);
     }
   }
@@ -801,8 +606,8 @@ class Workspace {
   /** Shows a loaded document in a pane and makes it the active one if that pane has the focus. */
   private present(pane: Pane, doc: Doc, focus: boolean): void {
     this.show(pane, doc);
-    if (pane === this.focused) {
-      if (pane.mirror) this.takeOver(pane);
+    if (pane === this.focusedPane) {
+      this.area.takeOver(pane);
       this.active = doc;
       if (focus) pane.view.focus();
       this.events.emit("active", doc);
@@ -819,9 +624,9 @@ class Workspace {
   }
 
   private async load(doc: Doc): Promise<boolean> {
-    const restore = doc.restore ?? { cursor: 0, hasBackup: false };
-    const { eol, metaDirty } = doc;
-    const backup = restore.hasBackup ? await backend.loadState(backupKey(doc.id)).catch(() => null) : null;
+    const restore = doc.restore ?? { cursor: 0, hasBackup: false, bookmarks: [] };
+    const { eol, metaDirty, mtime } = doc;
+    const backup = restore.hasBackup ? await this.takeBackup(doc) : null;
     let file: OpenedFile | null = null;
     const config = this.readEditorConfig(doc.path);
     if (doc.path) {
@@ -836,6 +641,8 @@ class Workspace {
       doc.saved = file ? toText(file.text) : Text.empty;
       doc.missing = !!doc.path && !file;
       doc.dirty = doc.missing || !doc.state!.doc.eq(doc.saved);
+      // Changed by another program since: saving has to ask, as it would have in the last session.
+      if (doc.dirty && mtime) doc.mtime = mtime;
     }
     if (metaDirty) {
       doc.eol = eol;
@@ -844,15 +651,27 @@ class Workspace {
     }
     doc.state = doc.state!.update({
       selection: EditorSelection.cursor(clamp(restore.cursor, 0, doc.state!.doc.length)),
-      effects: withBookmarks(restore.bookmarks ?? []),
+      effects: withBookmarks(restore.bookmarks),
     }).state;
     doc.restore = null;
     this.events.emit("tabs", undefined);
     return true;
   }
 
+  private async takeBackup(doc: Doc): Promise<string | null> {
+    try {
+      return await readBackup(doc);
+    } catch (e) {
+      console.warn("could not read a backup", e);
+      // Under another id this document leaves the backup alone, and the next start finds it unclaimed.
+      doc.id = this.newId();
+      toast(`The unsaved text of ${doc.name} could not be read. TextLite will try again the next time it starts.`, { type: "warning", timeout: 0 });
+      return null;
+    }
+  }
+
   reveal(doc: Doc, target: RevealTarget): void {
-    if (doc !== this.focused.doc) return;
+    if (doc !== this.focusedPane.doc) return;
     const text = this.view.state.doc;
     const line = text.line(clamp(target.line, 1, text.lines));
     const from = Math.min(line.from + (target.col ?? 0), line.to);
@@ -868,7 +687,7 @@ class Workspace {
   activateOffset(delta: number): void {
     if (!this.active) return;
     // Tabs shown in the other pane are skipped, so that cycling leaves that pane alone.
-    const docs = this.docs.filter((d) => d === this.active || !this.panes.some((p) => p !== this.focused && p.doc === d));
+    const docs = this.docs.filter((d) => d === this.active || !this.panes.some((p) => p !== this.focusedPane && p.doc === d));
     if (docs.length < 2) return this.focusOtherPane();
     void this.activate(docs[(docs.indexOf(this.active) + delta + docs.length) % docs.length]);
   }
@@ -885,16 +704,21 @@ class Workspace {
 
   // ---- saving ---------------------------------------------------------------
 
+  /** Writes one document. One write runs at a time: asking again waits for it, and only then sees what is left to do. */
   async save(doc: Doc, options: SaveOptions = {}): Promise<boolean> {
-    if (doc.saving) return false;
-    doc.saving = true;
+    while (doc.saving) {
+      if (options.auto) return false;
+      const saved = await doc.saving;
+      if (saved && !doc.dirty && !options.saveAs && !options.encoding) return true;
+    }
+    doc.saving = this.saveNow(doc, options);
     try {
-      const saved = await this.saveNow(doc, options);
+      const saved = await doc.saving;
       // For what was typed meanwhile: an automatic save that came due during this one was skipped.
       if (saved && doc.dirty) this.scheduleAutoSave(doc);
       return saved;
     } finally {
-      doc.saving = false;
+      doc.saving = null;
     }
   }
 
@@ -908,13 +732,13 @@ class Workspace {
       const picked = await backend.pickSavePath(doc.path ?? (this.folder ? joinPath(this.folder, doc.name) : doc.name));
       if (!picked) return false;
       path = picked;
-    } else if (doc.mtime && !doc.missing) {
+    } else if ((doc.mtime || doc.unsavedNew) && !doc.missing) {
       const [stat] = await backend.statFiles([path]).catch(() => [null]);
       if (stat && stat.mtime !== doc.mtime) {
         if (options.auto) return false;
         const answer = await confirmDialog({
           title: "File changed on disk",
-          message: `${doc.name} was modified by another program since you opened it.`,
+          message: `${doc.name} was ${doc.unsavedNew ? "created" : "modified"} by another program since you opened it.`,
           detail: "Saving will overwrite those changes.",
           buttons: [
             { id: "cancel", label: "Cancel", primary: true },
@@ -935,7 +759,7 @@ class Workspace {
       // Like the rules, the tidied text is only taken over once it has been written.
       const tidy = options.auto || doc.large ? null : doc.state!.changes(this.tidyingChanges(doc.state!, editorConfig));
       const written = tidy ? tidy.apply(before) : before;
-      const text = written.sliceString(0, undefined, eol === "crlf" ? "\r\n" : "\n");
+      const text = written.sliceString(0, undefined, LINE_BREAKS[eol]);
       const encoding = options.encoding ?? { name, bom };
       const stat = await backend.writeFile(path, text, encoding.name, encoding.bom);
 
@@ -959,18 +783,16 @@ class Workspace {
       doc.unsavedNew = false;
       doc.saved = written;
       // Other line endings may have been picked while the file was being written.
+      doc.mixedEol = false;
       doc.metaDirty = doc.eol !== eolBefore && doc.eol !== eol;
       if (!doc.metaDirty) doc.eol = eol;
       // With edits made in the meantime, tidying waits for the next save.
       if (tidy && !tidy.empty && doc.state!.doc.eq(before)) this.applyTransaction(doc, { changes: tidy });
       doc.dirty = doc.metaDirty || !doc.state!.doc.eq(written);
       // Only discard the crash-recovery backup when no edits occurred during async save.
-      if (!doc.dirty) {
-        clearTimeout(doc.backupTimer);
-        void backend.deleteState(backupKey(doc.id)).catch(() => {});
-      } else {
-        this.scheduleBackup(doc);
-      }
+      if (!doc.dirty) void dropBackup(doc);
+      // If it was closed meanwhile, that text was given up.
+      else if (this.docs.includes(doc)) scheduleBackup(doc);
       this.events.emit("doc", doc);
       this.events.emit("tabs", undefined);
       this.touchSession();
@@ -992,10 +814,25 @@ class Workspace {
     return changes;
   }
 
-  async saveAll(): Promise<void> {
-    for (const doc of [...this.docs]) {
-      if (doc.dirty && (doc.path || doc.kind === "settings")) await this.save(doc);
+  /**
+   * Saves everything it can, new files last because they need a name; the first that gets
+   * none ends the questions. Resolves to whether all were saved.
+   */
+  async saveAll(docs: readonly Doc[] = this.docs): Promise<boolean> {
+    let all = true;
+    const unnamed = (doc: Doc) => !doc.path && doc.kind === "file";
+    const dirty = docs.filter((d) => d.dirty);
+    for (const doc of [...dirty.filter((d) => !unnamed(d)), ...dirty.filter(unnamed)]) {
+      // Another one may have been saved over its file, which closes it.
+      if (!this.docs.includes(doc)) continue;
+      const asks = unnamed(doc);
+      // So that the question about a name is about something that can be seen.
+      if (asks) await this.activate(doc);
+      if (await this.save(doc)) continue;
+      if (asks) return false;
+      all = false;
     }
+    return all;
   }
 
   setEol(doc: Doc, eol: Eol): void {
@@ -1023,9 +860,10 @@ class Workspace {
     doc.saved = doc.state!.doc;
     doc.metaDirty = false;
     doc.dirty = false;
-    void backend.deleteState(backupKey(doc.id)).catch(() => {});
+    void dropBackup(doc);
     this.events.emit("doc", doc);
     this.events.emit("tabs", undefined);
+    this.touchSession();
   }
 
   /** Replaces only what differs, so that a growing log or a small outside edit stays cheap and leaves the view alone. */
@@ -1050,46 +888,56 @@ class Workspace {
 
   // ---- closing --------------------------------------------------------------
 
-  async close(doc: Doc, options: { force?: boolean } = {}): Promise<boolean> {
+  /**
+   * Asks once what to do with unsaved changes, and saves them if wanted. Resolves to the
+   * documents whose changes were given up, or to null if the documents have to stay.
+   */
+  private async settleChanges(docs: readonly Doc[]): Promise<Doc[] | null> {
+    const dirty = docs.filter((d) => d.dirty);
+    if (dirty.length === 0) return [];
+    const [first] = dirty;
+    const single = dirty.length === 1;
+    if (single) await this.activate(first);
+    const more = dirty.length - 8;
+    const answer = await confirmDialog({
+      title: single ? "Save changes?" : `Save changes to ${dirty.length} files?`,
+      message: single ? `Do you want to save the changes you made to ${first.name}?` : dirty.slice(0, 8).map((d) => d.name).join(", ") + (more > 0 ? ` and ${more} more` : ""),
+      detail: "Your changes will be lost if you don't save them.",
+      buttons: [
+        { id: "save", label: single ? "Save" : "Save All", primary: true },
+        { id: "discard", label: "Don't Save" },
+        { id: "cancel", label: "Cancel" },
+      ],
+    });
+    if (answer === "cancel") return null;
+    if (answer === "discard") return dirty;
+    // Whatever was typed while the files were being written is not to be dropped either.
+    return (await this.saveAll(dirty)) && !dirty.some((d) => d.dirty && this.docs.includes(d)) ? [] : null;
+  }
+
+  /** `force` drops unsaved changes without asking; `forget` also keeps the file out of Reopen Closed Tab. */
+  async close(doc: Doc, options: { force?: boolean; forget?: boolean } = {}): Promise<boolean> {
     if (!this.docs.includes(doc)) return true;
-    if (!options.force && doc.dirty) {
-      await this.activate(doc);
-      const answer = await confirmDialog({
-        title: "Save changes?",
-        message: `Do you want to save the changes you made to ${doc.name}?`,
-        detail: "Your changes will be lost if you don't save them.",
-        buttons: [
-          { id: "save", label: "Save", primary: true },
-          { id: "discard", label: "Don't Save" },
-          { id: "cancel", label: "Cancel" },
-        ],
-      });
-      if (answer === "cancel") return false;
-      if (answer === "save" && !(await this.save(doc))) return false;
-    }
+    if (!options.force && !(await this.settleChanges([doc]))) return false;
     const index = this.docs.indexOf(doc);
     if (index < 0) return true;
     this.docs.splice(index, 1);
-    clearTimeout(doc.backupTimer);
     clearTimeout(doc.autoSaveTimer);
-    void backend.deleteState(backupKey(doc.id)).catch(() => {});
-    if (doc.path && doc.kind === "file") this.closed.push(doc.path);
-    const showing = this.panes.filter((p) => p.doc === doc);
-    for (const pane of showing) {
-      pane.doc = null;
-      pane.mirror = false;
-      closeCompletion(pane.view);
-      // Read-only, as nothing would keep what is typed before the next document is there.
-      pane.view.setState(this.emptyState);
+    void dropBackup(doc);
+    if (doc.path && doc.kind === "file" && !options.forget) {
+      this.closed.push({ path: doc.path, cursor: cursorOf(doc) });
+      if (this.closed.length > MAX_CLOSED) this.closed.shift();
     }
+    const showing = this.area.showing(doc);
+    for (const pane of showing) this.area.blank(pane);
     this.events.emit("tabs", undefined);
     const wasActive = this.active === doc;
     for (const pane of showing) await this.refillPane(pane, index);
     if (wasActive && this.active === doc) {
       // It was closed before it was ever shown.
-      this.active = this.focused.doc;
+      this.active = this.focusedPane.doc;
       if (this.active) this.events.emit("active", this.active);
-      else await this.refillPane(this.focused, index);
+      else await this.refillPane(this.focusedPane, index);
     }
     this.touchSession();
     return true;
@@ -1099,11 +947,11 @@ class Workspace {
   private async refillPane(pane: Pane, index: number): Promise<void> {
     // Something else may have been opened here, or be on its way.
     const taken = () =>
-      !this.panes.includes(pane) || !!pane.doc || (pane === this.focused && !!this.active && this.docs.includes(this.active));
+      !this.panes.includes(pane) || !!pane.doc || (pane === this.focusedPane && !!this.active && this.docs.includes(this.active));
     if (taken()) return;
-    const hidden = (d: Doc | undefined): d is Doc => !!d && !this.panes.some((p) => p.doc === d);
+    const hidden = (d: Doc | undefined): d is Doc => !!d && !this.area.isShown(d);
     const next = [this.docs[index], this.docs[index - 1], ...this.docs].find(hidden);
-    if (pane === this.focused && next) return this.activate(next);
+    if (pane === this.focusedPane && next) return this.activate(next);
     const loaded = next && (await this.ensureLoaded(next));
     if (taken()) return;
     if (loaded && this.docs.includes(next) && hidden(next)) {
@@ -1112,21 +960,27 @@ class Workspace {
       this.removePane(pane);
     } else if (!pane.doc) {
       this.active = null;
-      pane.view.setState(this.emptyState);
+      this.area.blank(pane);
       this.events.emit("active", null);
       this.events.emit("panes", undefined);
     }
   }
 
   async closeMany(docs: Doc[]): Promise<boolean> {
-    for (const doc of docs) if (!(await this.close(doc))) return false;
+    const givenUp = await this.settleChanges(docs);
+    if (!givenUp) return false;
+    // The visible ones last: otherwise each would make room for one that is closed next.
+    for (const doc of [...docs].sort((a, b) => Number(this.area.isShown(a)) - Number(this.area.isShown(b)))) {
+      // Asks again about text that was typed while others were being saved.
+      if (!(await this.close(doc, { force: givenUp.includes(doc) }))) return false;
+    }
     return true;
   }
 
   async reopenClosed(): Promise<void> {
     while (this.closed.length) {
-      const p = this.closed.pop()!;
-      if (!this.docs.some((d) => samePath(d.path, p)) && (await this.openPath(p))) return;
+      const { path, cursor } = this.closed.pop()!;
+      if (!this.docs.some((d) => samePath(d.path, path)) && (await this.openPath(path, { cursor }))) return;
     }
   }
 
@@ -1162,7 +1016,8 @@ class Workspace {
         } else if (stat.mtime !== doc.conflictMtime) {
           const seen = stat.mtime;
           doc.conflictMtime = seen;
-          toast(`${doc.name} changed on disk while you have unsaved changes.`, {
+          const name = this.docs.some((d) => d !== doc && d.name === doc.name) ? doc.path : doc.name;
+          toast(`${name} changed on disk while you have unsaved changes.`, {
             type: "warning",
             actions: [
               { label: "Reload from Disk", run: () => this.reload(doc) },
@@ -1176,6 +1031,18 @@ class Workspace {
     } finally {
       this.checkingDisk = false;
     }
+  }
+
+  /** Moves a file or folder to the trash. Its tabs go too, unless they hold text that is nowhere else. */
+  async trash(path: string): Promise<void> {
+    const affected = this.docs.filter((d) => d.path && isInside(d.path, path));
+    const alreadyGone = affected.filter((d) => d.missing);
+    await backend.trashPath(path);
+    for (const doc of affected) {
+      if (doc.dirty || alreadyGone.includes(doc)) doc.missing = true;
+      else await this.close(doc, { force: true, forget: true });
+    }
+    this.events.emit("tabs", undefined);
   }
 
   pathRenamed(from: string, to: string): void {
@@ -1193,27 +1060,7 @@ class Workspace {
     this.touchSession();
   }
 
-  // ---- backups & auto-save --------------------------------------------------
-
-  private scheduleBackup(doc: Doc): void {
-    if (doc.kind !== "file") return;
-    clearTimeout(doc.backupTimer);
-    doc.backupTimer = setTimeout(() => void this.writeBackup(doc), doc.large ? 10000 : 1000);
-  }
-
-  private async writeBackup(doc: Doc): Promise<boolean> {
-    clearTimeout(doc.backupTimer);
-    doc.backupTimer = undefined;
-    if (!doc.state || doc.kind !== "file" || !this.docs.includes(doc)) return true;
-    try {
-      if (doc.dirty) await backend.saveState(backupKey(doc.id), doc.state.doc.toString());
-      else await backend.deleteState(backupKey(doc.id));
-      return true;
-    } catch (e) {
-      console.warn("backup failed", e);
-      return false;
-    }
-  }
+  // ---- auto-save ------------------------------------------------------------
 
   private scheduleAutoSave(doc: Doc): void {
     clearTimeout(doc.autoSaveTimer);
@@ -1274,166 +1121,137 @@ class Workspace {
     this.events.emit("tabs", undefined);
   }
 
-  // ---- project file index ---------------------------------------------------
+  // ---- project files --------------------------------------------------------
 
-  fileIndex(): FileIndex | null {
-    if (!this.folder) return null;
-    const fresh = this.index && samePath(this.index.root, this.folder);
-    if (!fresh || Date.now() - this.index!.at > 20000) void this.refreshFileIndex();
-    return fresh ? this.index : null;
-  }
+  fileIndex = (): FileIndex | null => this.files.get(this.folder);
 
-  refreshFileIndex(): Promise<void> {
-    const root = this.folder;
-    if (!root) return Promise.resolve();
-    this.indexing ??= backend
-      .listFiles(root)
-      .then(({ files, truncated }) => {
-        if (!samePath(root, this.folder)) return;
-        this.index = buildFileIndex(root, files, truncated);
-        this.events.emit("index", undefined);
-      })
-      .catch((e) => console.warn("file index failed", e))
-      .finally(() => (this.indexing = null));
-    return this.indexing;
+  async refreshFileIndex(): Promise<void> {
+    if (this.folder) await this.files.refresh(this.folder);
   }
 
   // ---- session & shutdown ---------------------------------------------------
 
   private async persistSession(): Promise<void> {
-    const tabs: SessionTab[] = this.docs
-      .filter((d) => d.kind === "file" && (d.path || d.dirty))
-      .map((d) => ({
-        id: d.id,
-        path: d.path,
-        name: d.name,
-        dirty: d.dirty,
-        cursor: d.state ? d.state.selection.main.head : (d.restore?.cursor ?? 0),
-        encoding: d.encoding,
-        bom: d.bom,
-        encodingForced: d.encodingForced,
-        eol: d.eol,
-        metaDirty: d.metaDirty,
-        language: d.languageLocked ? d.language : null,
-        bookmarks: d.state ? bookmarkLines(d.state) : (d.restore?.bookmarks ?? []),
-      }));
-    const split =
-      this.panes.length > 1
-        ? { direction: this.splitDirection, focused: this.panes.indexOf(this.focused), docs: this.panes.map((p) => p.doc?.id ?? null) }
-        : null;
-    await backend.saveState(
-      SESSION_KEY,
-      JSON.stringify({ version: 1, folder: this.folder, active: this.active?.id ?? null, split, tabs, recentFiles: this.recentFiles, recentFolders: this.recentFolders, ui: this.uiState }),
-    );
+    if (this.sessionUnreadable) return;
+    const { panes } = this;
+    const text = writeSession({
+      folder: this.folder,
+      active: this.active?.id ?? null,
+      split: panes.length > 1 ? { direction: this.splitDirection, focused: panes[0] === this.focusedPane ? 0 : 1, docs: panes.map((p) => p.doc?.id ?? null) } : null,
+      tabs: this.docs
+        .filter((d) => d.kind === "file" && (d.path || d.dirty))
+        .map((d) => ({
+          id: d.id,
+          path: d.path,
+          name: d.name,
+          dirty: d.dirty,
+          // For a file that did not exist: whatever is there at the next start is not what was edited.
+          mtime: d.unsavedNew ? -1 : d.mtime,
+          cursor: cursorOf(d),
+          encoding: d.encoding,
+          bom: d.bom,
+          encodingForced: d.encodingForced,
+          eol: d.eol,
+          metaDirty: d.metaDirty,
+          language: d.languageLocked ? d.language : null,
+          bookmarks: d.state ? bookmarkLines(d.state) : (d.restore?.bookmarks ?? []),
+        })),
+      recentFiles: this.recentFiles,
+      recentFolders: this.recentFolders,
+      ui: this.uiState,
+    });
+    await saveState(SESSION_KEY, text);
   }
 
-  private async restoreSplit(data: unknown): Promise<void> {
-    if (!data || typeof data !== "object") return;
-    const { direction, focused, docs } = data as { direction?: unknown; focused?: unknown; docs?: unknown };
-    if (!Array.isArray(docs) || (focused !== 0 && focused !== 1)) return;
-    const other = this.docs.find((d) => d.id === docs[1 - focused]);
-    if (!this.focused.doc || !other || !(await this.ensureLoaded(other)) || this.panes.length > 1) return;
-    this.splitDirection = direction === "column" ? "column" : "row";
-    this.show(this.addPane(focused === 1), other);
+  private untitledName(): string {
+    const used = new Set(this.docs.filter((d) => !d.path).map((d) => d.name));
+    let n = 1;
+    while (used.has(`Untitled-${n}`)) n++;
+    return `Untitled-${n}`;
   }
 
   async restoreSession(): Promise<void> {
-    let data: Record<string, unknown> | null = null;
-    try {
-      const raw = await backend.loadState(SESSION_KEY);
-      if (raw) data = JSON.parse(raw);
-    } catch (e) {
+    this.sessionUnreadable = false;
+    const raw = await loadState(SESSION_KEY).catch((e) => {
       console.warn("Could not read the previous session", e);
-    }
-    if (!data) return;
-    const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-    this.recentFiles = strings(data.recentFiles);
-    this.recentFolders = strings(data.recentFolders);
-    if (data.ui && typeof data.ui === "object") this.uiState = data.ui as Record<string, unknown>;
+      this.sessionUnreadable = true;
+      toast("The list of open files from the last session could not be read. It is left as it is, and TextLite will try again the next time it starts.", { type: "warning", timeout: 0 });
+      return null;
+    });
+    const { session, damaged } = readSession(raw);
+    this.recentFiles = session.recentFiles;
+    this.recentFolders = session.recentFolders;
+    this.uiState = session.ui;
     this.events.emit("restored", undefined);
 
-    const backups = new Set(await backend.listState("backup-").catch(() => [] as string[]));
-    for (const tab of Array.isArray(data.tabs) ? (data.tabs as SessionTab[]) : []) {
-      if (!tab || typeof tab.id !== "string" || typeof tab.name !== "string") continue;
-      const hasBackup = backups.has(backupKey(tab.id));
-      const dirty = !!tab.dirty || hasBackup;
+    const found = await listBackups();
+    const backups = new Set(found);
+    for (const tab of session.tabs) {
+      const listed = backups.delete(tab.id);
+      const dirty = tab.dirty || listed;
+      // Looking for one that is not there does no harm.
+      const hasBackup = dirty || !found;
       if (!tab.path && !dirty) continue;
-      const doc = this.makeDoc({
-        id: tab.id,
-        path: tab.path ?? null,
-        name: tab.name,
-        dirty,
-        metaDirty: !!tab.metaDirty,
-        encoding: tab.encoding || "UTF-8",
-        bom: !!tab.bom,
-        encodingForced: !!tab.encodingForced,
-        eol: tab.eol === "crlf" || tab.eol === "lf" ? tab.eol : this.defaultEol(),
-        restore: {
-          cursor: Number(tab.cursor) || 0,
-          hasBackup,
-          bookmarks: Array.isArray(tab.bookmarks) ? tab.bookmarks.filter((n) => Number.isInteger(n)).slice(0, 5000) : [],
-        },
-      });
-      if (tab.language) {
-        doc.language = tab.language;
-        doc.languageLocked = true;
-      }
+      const { cursor, bookmarks, language, eol, ...rest } = tab;
+      const doc = this.makeDoc({ ...rest, dirty, eol: eol ?? this.defaultEol(), restore: { cursor, bookmarks, hasBackup } });
+      if (language) Object.assign(doc, { language, languageLocked: true });
       this.docs.push(doc);
     }
+    // Text that no tab of the session claims: the session was damaged, or never written.
+    for (const id of backups) this.docs.push(this.makeDoc({ id, name: this.untitledName(), dirty: true, restore: { cursor: 0, bookmarks: [], hasBackup: true } }));
     this.events.emit("tabs", undefined);
+    if (backups.size) {
+      const what = backups.size === 1 ? "Unsaved text from an earlier session was recovered. It is" : `Unsaved text of ${backups.size} files from an earlier session was recovered. It is`;
+      toast(`${what} in the new untitled ${backups.size === 1 ? "tab" : "tabs"}.`, { type: "warning", timeout: 0 });
+    } else if (damaged) {
+      toast("The list of open files from the last session was damaged and could not be restored.", { type: "warning" });
+    }
 
-    if (typeof data.folder === "string") {
-      const info = await backend.pathInfo(data.folder).catch(() => null);
+    if (session.folder) {
+      const info = await backend.pathInfo(session.folder).catch(() => null);
       if (info?.isDir) {
-        this.folder = data.folder;
+        this.folder = session.folder;
         this.events.emit("folder", this.folder);
         void this.refreshFileIndex();
       }
     }
-    const active = this.docs.find((d) => d.id === data!.active) ?? this.docs[0];
+    const byId = (id: string | null | undefined) => this.docs.find((d) => d.id === id);
+    const active = byId(session.active) ?? this.docs[0];
     if (active) await this.activate(active, false);
-    await this.restoreSplit(data.split);
-
-    const ids = new Set(this.docs.map((d) => backupKey(d.id)));
-    for (const key of backups) if (!ids.has(key)) void backend.deleteState(key).catch(() => {});
+    const { split } = session;
+    const other = split && byId(split.docs[1 - split.focused]);
+    if (!this.focusedPane.doc || !other || !(await this.ensureLoaded(other)) || this.panes.length > 1) return;
+    this.area.direction = split.direction;
+    this.show(this.area.add(split.focused === 1), other);
   }
 
   private async flushBeforeExit(allowPrompt: boolean): Promise<boolean> {
     const settingsDoc = this.docs.find((d) => d.kind === "settings" && d.dirty);
     if (settingsDoc && !(await this.close(settingsDoc))) return false;
 
-    const dirty = this.docs.filter((d) => d.dirty && d.kind === "file");
-    let stored = true;
-    if (allowPrompt && !settings.get("hotExit") && dirty.length > 0) {
-      const answer = await confirmDialog({
-        title: "Unsaved changes",
-        message: dirty.length === 1 ? `Do you want to save the changes you made to ${dirty[0].name}?` : `Do you want to save the changes to ${dirty.length} files?`,
-        detail: "Your changes will be lost if you don't save them.",
-        buttons: [
-          { id: "save", label: dirty.length === 1 ? "Save" : "Save All", primary: true },
-          { id: "discard", label: "Don't Save" },
-          { id: "cancel", label: "Cancel" },
-        ],
-      });
-      if (answer === "cancel") return false;
-      for (const doc of dirty) {
-        if (answer === "save") {
-          if (!(await this.save(doc))) return false;
-        } else {
-          doc.dirty = false;
-          clearTimeout(doc.backupTimer);
-          await backend.deleteState(backupKey(doc.id)).catch(() => {});
-        }
+    // What is being written now may be on the disk in a moment, and is not unsaved then.
+    await Promise.race([Promise.allSettled(this.docs.map((d) => d.saving)), new Promise((resolve) => setTimeout(resolve, SAVE_PATIENCE_MS))]);
+    const unsaved = () => this.docs.filter((d) => d.dirty && d.kind === "file");
+    if (allowPrompt && !settings.get("hotExit")) {
+      const givenUp = new Set<Doc>();
+      // Again for as long as something is typed while the rest is being saved.
+      for (let open = unsaved(); open.length; open = unsaved().filter((d) => !givenUp.has(d))) {
+        const answer = await this.settleChanges(open);
+        if (!answer) return false;
+        for (const doc of answer) givenUp.add(doc);
       }
-    } else {
-      stored = (await Promise.all(dirty.map((d) => this.writeBackup(d)))).every(Boolean);
+      for (const doc of givenUp) doc.dirty = false;
+      await Promise.all([...givenUp].map(dropBackup));
     }
+    const dirty = unsaved();
+    let stored = (await Promise.all(dirty.map(writeBackup))).every(Boolean);
     this.touchSession.cancel();
     await this.persistSession().catch((e) => {
       console.error(e);
       if (!allowPrompt || dirty.length > 0) stored = false;
     });
     settings.flush();
+    await stateSettled();
     if (!stored && allowPrompt) {
       const answer = await confirmDialog({
         title: "Unsaved changes could not be stored",

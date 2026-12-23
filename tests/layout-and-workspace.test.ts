@@ -1,9 +1,9 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { backend, initBackend } from "../src/core/backend";
 import { settings } from "../src/core/settings";
-import { workspace } from "../src/core/workspace";
+import { workspace } from "../src/workspace/workspace";
 import { bookmarkLines, withBookmarks } from "../src/editor/bookmarks";
-import { createLayout } from "../src/ui/layout";
+import { createLayout } from "../src/views/layout";
 
 beforeAll(async () => {
   await initBackend();

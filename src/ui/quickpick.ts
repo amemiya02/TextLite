@@ -1,7 +1,8 @@
 // Quick-pick overlay behind Command Palette, Go to File/Line/Symbol, and pickers.
 // Uses event delegation so rendering 2,000 rows attaches zero per-row listeners.
 
-import { fuzzyScore, h, highlighted, icon, textInput } from "../core/util";
+import { fuzzyScore } from "../core/fuzzy";
+import { h, highlighted, icon, textInput } from "./dom";
 import { fileIcon, folderIcon } from "./fileIcons";
 
 export interface PickItem {
@@ -35,7 +36,6 @@ export interface QuickPickHandle {
 
 let current: { close: (cancelled: boolean) => void } | null = null;
 export const quickPickOpen = (): boolean => current != null;
-export const closeQuickPick = (): void => current?.close(true);
 
 const leadingIcon = (item: PickItem) =>
   item.kind === "file" ? fileIcon(item.label) : item.kind === "folder" ? folderIcon() : null;
@@ -47,8 +47,9 @@ export function openQuickPick(options: QuickPickOptions): QuickPickHandle {
   const input = textInput(options.placeholder, options.value ?? "", "quickpick-input", {
     role: "combobox",
     "aria-expanded": "true",
+    "aria-controls": "quickpick-list",
   });
-  const list = h("div", { class: "quickpick-list", role: "listbox" });
+  const list = h("div", { class: "quickpick-list", id: "quickpick-list", role: "listbox", "aria-label": options.placeholder });
   const box = h("div", { class: "quickpick" }, h("div", { class: "quickpick-header" }, icon("search", 15), input), list);
   const overlay = h("div", { class: "quickpick-overlay" }, box);
 
@@ -58,10 +59,13 @@ export function openQuickPick(options: QuickPickOptions): QuickPickHandle {
 
   function select(index: number, scroll = true): void {
     rows[selected]?.classList.remove("selected");
+    rows[selected]?.removeAttribute("aria-selected");
     selected = index;
     const row = rows[selected];
     if (row) {
       row.classList.add("selected");
+      row.setAttribute("aria-selected", "true");
+      input.setAttribute("aria-activedescendant", row.id);
       if (scroll) row.scrollIntoView({ block: "nearest" });
     }
     options.onHighlight?.(items[selected] ?? null);
@@ -72,7 +76,7 @@ export function openQuickPick(options: QuickPickOptions): QuickPickHandle {
     rows = items.map((item, i) =>
       h(
         "div",
-        { class: "quickpick-item", role: "option", dataset: { idx: String(i) } },
+        { class: "quickpick-item", role: "option", id: `quickpick-${i}`, dataset: { idx: String(i) } },
         h("span", { class: "quickpick-check" }, item.checked ? icon("check", 14) : leadingIcon(item)),
         h("span", { class: "quickpick-label" }, highlighted(item.label, item.positions)),
         item.description ? h("span", { class: "quickpick-description" }, highlighted(item.description, item.descriptionPositions)) : null,

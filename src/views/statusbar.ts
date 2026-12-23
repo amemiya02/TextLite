@@ -1,11 +1,14 @@
 // Status bar: cursor position, indentation, encoding, line endings, language.
 
+import type { Eol } from "../core/backend";
 import { runCommand } from "../core/commands";
-import { h } from "../core/util";
-import { workspace } from "../core/workspace";
+import { h } from "../ui/dom";
+import { workspace } from "../workspace/workspace";
 import { macroEvents } from "../editor/macros";
 
-export function encodingLabel(encoding: string, bom: boolean): string {
+const EOL_LABELS: Record<Eol, string> = { lf: "LF", crlf: "CRLF", cr: "CR" };
+
+function encodingLabel(encoding: string, bom: boolean): string {
   if (encoding === "UTF-8") return bom ? "UTF-8 with BOM" : "UTF-8";
   return encoding;
 }
@@ -55,7 +58,8 @@ export function createStatusBar(): HTMLElement {
     }
     indent.textContent = doc.insertSpaces ? `Spaces: ${doc.indentSize}` : `Tab Size: ${doc.indentSize}`;
     encoding.textContent = encodingLabel(doc.encoding, doc.bom);
-    eol.textContent = doc.eol === "crlf" ? "CRLF" : "LF";
+    eol.textContent = EOL_LABELS[doc.eol] + (doc.mixedEol ? " (mixed)" : "");
+    eol.title = doc.mixedEol ? `This file mixes line endings. Saving writes ${EOL_LABELS[doc.eol]} everywhere.` : "Change Line Endings";
     language.textContent = doc.language;
     const flags = [doc.readonly ? "Read-only" : "", doc.missing ? "Deleted on disk" : "", doc.large ? "Large file mode" : ""].filter(Boolean);
     message.textContent = flags.join(" · ");

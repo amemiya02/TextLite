@@ -1,7 +1,7 @@
 // EditorConfig (https://spec.editorconfig.org): parser, glob matcher and per-file resolution.
 
 import type { Eol } from "./backend";
-import { dirname, joinPath, relativeTo } from "./util";
+import { dirname, joinPath, relativeTo } from "./paths";
 
 export interface EditorConfigProps {
   insertSpaces?: boolean;
@@ -288,7 +288,7 @@ function toProps(values: Map<string, string>): EditorConfigProps {
   if (size !== undefined) props.indentSize = size;
 
   const eol = values.get("end_of_line");
-  if (eol === "lf" || eol === "crlf") props.eol = eol;
+  if (eol === "lf" || eol === "crlf" || eol === "cr") props.eol = eol;
 
   const charset = values.get("charset") ?? "";
   if (Object.prototype.hasOwnProperty.call(CHARSETS, charset)) props.charset = { ...CHARSETS[charset] };

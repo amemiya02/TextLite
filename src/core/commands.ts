@@ -1,9 +1,7 @@
 // Command registry and global keyboard shortcuts.
 
-import { recordCommand } from "../editor/macros";
-import { modalOpen, toast } from "../ui/dialogs";
 import { backend } from "./backend";
-import { errorMessage, isMac } from "./util";
+import { Emitter, isMac } from "./util";
 
 export interface Command {
   id: string;
@@ -20,6 +18,9 @@ export interface Command {
   enabled?: () => boolean;
   hidden?: boolean;
 }
+
+/** `run` comes before a command starts, `failed` when it threw. */
+export const commandEvents = new Emitter<{ run: Command; failed: { command: Command; error: unknown } }>();
 
 const commands = new Map<string, Command>();
 const keymap = new Map<string, Command>();
@@ -73,18 +74,18 @@ export function commandKey(command: Command | undefined): string | undefined {
   return command.keyHint && !keymap.has(command.keyHint) ? command.keyHint : undefined;
 }
 
-/** Resolves to false if the command failed; the user has been told then. */
+/** Resolves to false if the command failed. */
 export async function runCommand(id: string): Promise<boolean> {
   const c = commands.get(id);
   if (!c) console.warn(`Unknown command: ${id}`);
   if (!c || (c.enabled && !c.enabled())) return true;
-  if (c.macro) recordCommand(id);
+  commandEvents.emit("run", c);
   try {
     await c.run();
     return true;
-  } catch (e) {
-    console.error(`Command ${id} failed`, e);
-    toast(`${c.title} failed: ${errorMessage(e)}`, { type: "error" });
+  } catch (error) {
+    console.error(`Command ${id} failed`, error);
+    commandEvents.emit("failed", { command: c, error });
     return false;
   }
 }
@@ -195,12 +196,18 @@ const BLOCKED = new Set([
   "F5", "Mod+R", "Mod+Shift+R", "F7", "Mod+J", "Mod+U", "Mod+P", "Mod+F", "Mod+G", "F3", "Mod+Shift+P", "Mod+Shift+S",
 ]);
 
-export function handleGlobalKeydown(e: KeyboardEvent): void {
-  if (e.isComposing) return;
+/** With `suspended`, as behind a dialog, keys only lose what the browser would do with them. */
+export function handleGlobalKeydown(e: KeyboardEvent, suspended = false): void {
+  // Enter, Escape and the arrows belong to an open input method, not to the field it types into.
+  // 229 is what Safari still says when it has already ended the composition.
+  if (e.isComposing || e.keyCode === 229) {
+    if (!(e.target as Element).closest?.(".cm-content")) e.stopPropagation();
+    return;
+  }
   const key = eventKey(e);
   if (!key) return;
   const blocked = backend.native && BLOCKED.has(key);
-  if (modalOpen()) {
+  if (suspended) {
     if (blocked) e.preventDefault();
     return;
   }

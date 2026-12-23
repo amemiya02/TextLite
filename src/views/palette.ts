@@ -1,11 +1,12 @@
 // Unified palette: files (""), commands (">"), line (":"), symbol ("@").
 
 import { allCommands, commandFullTitle, commandKey, keyLabel, runCommand } from "../core/commands";
-import { basename, dirname, fuzzyPathScore, joinPath, relativeTo, samePath, searchFileIndex } from "../core/util";
-import { workspace } from "../core/workspace";
+import { fuzzyPathScore, searchFileIndex } from "../core/fuzzy";
+import { basename, dirname, joinPath, relativeTo, samePath } from "../core/paths";
+import { workspace } from "../workspace/workspace";
 import { findSymbols, MAX_SYMBOLS, symbolAt, type DocSymbol } from "../editor/symbols";
-import { createPreview, jumpTo, type Place } from "./locations";
-import { filterItems, openQuickPick, type PickItem, type QuickPickHandle } from "./quickpick";
+import { createPreview, jumpTo, type Place } from "../editor/locations";
+import { filterItems, openQuickPick, type PickItem, type QuickPickHandle } from "../ui/quickpick";
 
 const MAX_FILE_RESULTS = 60;
 const MAX_RECENT_COMMANDS = 8;

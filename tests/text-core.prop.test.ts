@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { resolveReference } from "../src/core/util";
-import { changedRegion } from "../src/core/workspace";
+import { resolveReference } from "../src/core/paths";
+import { changedRegion } from "../src/workspace/doc";
 import { formatJson } from "../src/editor/json";
 
 const lines = fc.array(fc.string({ unit: "grapheme", maxLength: 6 }), { maxLength: 12 }).map((l) => l.join("\n"));

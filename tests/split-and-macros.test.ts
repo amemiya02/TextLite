@@ -3,10 +3,11 @@ import { undo } from "@codemirror/commands";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { menuDefinitions } from "../src/appCommands";
+import { menuDefinitions } from "../src/app/commands";
 import { backend } from "../src/core/backend";
 import { getCommand, runCommand } from "../src/core/commands";
-import { workspace, type Doc } from "../src/core/workspace";
+import type { Doc } from "../src/workspace/doc";
+import { workspace } from "../src/workspace/workspace";
 import { bookmarkLines, toggleBookmark } from "../src/editor/bookmarks";
 import { macroState } from "../src/editor/extensions";
 import { playMacro, readSteps, recordCommand, startRecording, stopRecording, type MacroStep } from "../src/editor/macros";
@@ -263,12 +264,11 @@ describe("split editor", () => {
     const right = await open("/demo/README.md");
     await workspace.activate(left);
     await workspace.openBeside(right);
-    workspace.splitDirection = "column";
+    await workspace.toggleSplit("column");
     workspace.touchSession.flush();
     await tick();
     const saved = JSON.parse((await backend.loadState("session.json"))!);
     expect(saved.split).toEqual({ direction: "column", focused: 1, docs: [left.id, right.id] });
-    workspace.splitDirection = "row";
   });
 });
 
@@ -316,8 +316,9 @@ describe("macros", () => {
   const HOME = key("Home", 36);
   const END = key("End", 35);
   const DOWN = key("ArrowDown", 40);
+  const progress = vi.fn((_onCancel: () => void) => ({ update: vi.fn(), close: vi.fn() }));
   const play = (steps: MacroStep[], times: number | "end") =>
-    playMacro({ view: workspace.view, prepare: macroState, runCommand, withStage: (v, f) => workspace.withStage(v, f) }, steps, times);
+    playMacro({ view: workspace.view, prepare: macroState, runCommand, withStage: (v, f) => workspace.withStage(v, f), progress }, steps, times);
 
   it("edits every line up to the end of the file, and one undo takes it back", async () => {
     const source = "a\nbb\n\nccc";
@@ -458,13 +459,32 @@ describe("macros", () => {
     await tick();
     const { view } = workspace;
     const running = playMacro(
-      { view, prepare: macroState, withStage: (v, f) => workspace.withStage(v, f), runCommand: () => tick(20).then(() => true) },
+      { view, prepare: macroState, withStage: (v, f) => workspace.withStage(v, f), progress, runCommand: () => tick(20).then(() => true) },
       [{ command: "slow" }, { text: "x" }],
       1,
     );
     view.dispatch({ changes: { from: 0, insert: "typed " } });
     expect((await running).stopped).toBe("conflict");
     expect(text(doc)).toBe("typed a");
+  });
+
+  it("shows a long playback, lets it be cancelled, and then leaves the text alone", async () => {
+    const doc = workspace.newFile("a");
+    await tick();
+    let shown: ReturnType<typeof progress> | undefined;
+    progress.mockImplementationOnce((onCancel) => {
+      setTimeout(onCancel);
+      return (shown = { update: vi.fn(), close: vi.fn() });
+    });
+    const result = await playMacro(
+      { view: workspace.view, prepare: macroState, withStage: (v, f) => workspace.withStage(v, f), progress, runCommand: () => tick(30).then(() => true) },
+      [{ text: "x" }, { command: "slow" }],
+      1000,
+    );
+    expect(result).toEqual({ runs: 0, stopped: "cancelled" });
+    expect(shown!.update).toHaveBeenCalled();
+    expect(shown!.close).toHaveBeenCalledOnce();
+    expect(text(doc)).toBe("a");
   });
 });
 

@@ -1,6 +1,6 @@
 // Colour themes. Each one is a block of CSS variables in styles/themes.css.
 
-import { backend } from "./core/backend";
+import { backend } from "./backend";
 
 export interface Theme {
   id: string;
@@ -28,7 +28,7 @@ export const themes: Theme[] = [
 const systemDark = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 let active: Theme = themes[0];
 
-export function resolveTheme(setting: string): Theme {
+function resolveTheme(setting: string): Theme {
   if (setting === "auto") return (systemDark?.matches ?? true) ? themes[0] : themes[1];
   return themes.find((t) => t.id === setting) ?? themes[0];
 }

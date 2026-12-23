@@ -2,7 +2,8 @@
 //! Walks respect .gitignore and run on all cores; results stream to the UI.
 
 use std::{
-    fs::{self, File},
+    borrow::Cow,
+    fs::File,
     io::Read,
     path::Path,
     sync::{
@@ -59,16 +60,27 @@ fn relative(path: &Path, root: &Path) -> String {
 }
 
 /// Reads a regular file with a single open handle (half the Windows NTFS syscalls
-/// of calling `fs::metadata` + `fs::read`). Returns None for empty/oversized/unreadable files.
-fn read_bounded(path: &Path) -> Option<Vec<u8>> {
-    let mut file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    if len == 0 || len > MAX_SEARCH_FILE {
-        return None;
+/// of calling `fs::metadata` + `fs::read`). Returns None for empty files and large binary
+/// ones, and an error for text that is too large and for what cannot be read.
+fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let read = || -> std::io::Result<Result<Vec<u8>, bool>> {
+        let mut file = File::open(path)?;
+        let len = file.metadata()?.len();
+        let mut buf = Vec::new();
+        if len > MAX_SEARCH_FILE {
+            file.take(64 * 1024).read_to_end(&mut buf)?;
+            return Ok(Err(text::looks_binary(&buf)));
+        }
+        buf.reserve(len as usize);
+        file.read_to_end(&mut buf)?;
+        Ok(Ok(buf))
+    };
+    match read() {
+        Ok(Ok(buf)) => Ok((!buf.is_empty()).then_some(buf)),
+        Ok(Err(true)) => Ok(None),
+        Ok(Err(false)) => Err("not searched, because it is larger than 64 MB".into()),
+        Err(e) => Err(format!("could not be read ({e})")),
     }
-    let mut buf = Vec::with_capacity(len as usize);
-    file.read_to_end(&mut buf).ok()?;
-    (!buf.is_empty()).then_some(buf)
 }
 
 #[derive(Serialize)]
@@ -124,6 +136,8 @@ pub fn list_files(root: String, limit: Option<usize>) -> Result<FileList, String
     });
 
     let mut out = Arc::try_unwrap(files).unwrap().into_inner().unwrap();
+    // The threads finish in any order; without this, equally good quick-open results swap places.
+    out.sort_unstable();
     if out.len() > limit {
         out.truncate(limit);
         truncated.store(true, Ordering::Relaxed);
@@ -159,7 +173,10 @@ impl SearchOptions {
             regex::escape(&self.query)
         };
         if self.whole_word {
-            format!(r"\b(?:{core})\b")
+            // An edge counts unless there are word characters on both sides of it. `\b` would
+            // never find `$name` or `foo(`, whose own edge is not a word character.
+            const EDGE: &str = r"(?:\b{start-half}|\b{end-half})";
+            format!("{EDGE}(?:{core}){EDGE}")
         } else {
             core
         }
@@ -302,28 +319,35 @@ fn find_matches(hay_str: &str, re: &regex::Regex, budget: usize) -> (Vec<Match>,
     (out, false)
 }
 
-/// Reads a file as searchable UTF-8, applying an optional literal prefilter on
-/// valid UTF-8 files before falling back to full encoding detection.
-fn read_text_for_search(path: &Path, prefilter: Option<&memmem::Finder<'_>>) -> Option<String> {
-    let bytes = read_bounded(path)?;
-    if !text::looks_binary(&bytes) {
-        if let Ok(s) = String::from_utf8(bytes.clone()) {
-            if let Some(finder) = prefilter {
-                if finder.find(s.as_bytes()).is_none() {
-                    return None;
-                }
-            }
-            return Some(s);
-        }
+/// The editor starts a new line at a `\r` on its own, so searching has to see one there too.
+/// Positions stay the same: one byte takes the place of another.
+fn break_lines_at_cr(text: &str) -> Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let mut lone = memchr::memchr_iter(b'\r', bytes)
+        .filter(|&i| bytes.get(i + 1) != Some(&b'\n'))
+        .peekable();
+    if lone.peek().is_none() {
+        return Cow::Borrowed(text);
     }
-    let decoded = text::decode(bytes, None).ok()?;
-    if decoded.binary {
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for i in lone {
+        out.push_str(&text[done..i]);
+        out.push('\n');
+        done = i + 1;
+    }
+    out.push_str(&text[done..]);
+    Cow::Owned(out)
+}
+
+/// Reads a text file for searching, or None if it cannot contain a match.
+fn read_text_for_search(path: &Path, prefilter: Option<&memmem::Finder<'_>>) -> Option<String> {
+    let decoded = text::decode(read_bounded(path).ok()??, None).ok()?;
+    if decoded.binary || prefilter.is_some_and(|f| f.find(decoded.text.as_bytes()).is_none()) {
         return None;
     }
-    if let Some(finder) = prefilter {
-        if finder.find(decoded.text.as_bytes()).is_none() {
-            return None;
-        }
+    if let Cow::Owned(text) = break_lines_at_cr(&decoded.text) {
+        return Some(text);
     }
     Some(decoded.text)
 }
@@ -452,7 +476,7 @@ pub struct ReplaceSummary {
 }
 
 /// Replaces every match under `root` in parallel, keeping each file's encoding,
-/// BOM and line endings. Files that cannot be decoded losslessly are left untouched.
+/// BOM and line endings. Files that cannot be read, or not without loss, are left alone and reported.
 #[tauri::command]
 pub async fn replace_in_files(
     root: String,
@@ -514,7 +538,7 @@ fn replace_in_file(
     replacement: &str,
     expand_groups: bool,
 ) -> Result<usize, String> {
-    let Some(bytes) = read_bounded(path) else {
+    let Some(bytes) = read_bounded(path)? else {
         return Ok(0);
     };
     // Fast skip for valid non-binary UTF-8 files that contain no match at all.
@@ -524,32 +548,51 @@ fn replace_in_file(
                 if finder.find(&bytes).is_none() {
                     return Ok(0);
                 }
-            } else if !re.is_match(s) {
+            } else if !re.is_match(&break_lines_at_cr(s)) {
                 return Ok(0);
             }
         }
     }
     let decoded = text::decode(bytes, None)?;
-    if decoded.binary || decoded.lossy || !re.is_match(&decoded.text) {
+    // The same text the search looked at, so that what is replaced is what it showed.
+    let original = &decoded.text;
+    let seen = break_lines_at_cr(original);
+    if decoded.binary || !re.is_match(&seen) {
         return Ok(0);
     }
+    if decoded.lossy {
+        return Err("left unchanged, because some of its characters could not be read".into());
+    }
     let mut count = 0usize;
-    let replaced = re.replace_all(&decoded.text, |caps: &regex::Captures| {
-        if caps.get(0).is_some_and(|m| m.is_empty()) {
-            return String::new();
-        }
+    let mut replaced = String::with_capacity(original.len());
+    let mut done = 0;
+    for caps in re.captures_iter(&seen) {
+        let Some(found) = caps.get(0).filter(|m| !m.is_empty()) else {
+            continue;
+        };
         count += 1;
+        replaced.push_str(&original[done..found.start()]);
+        done = found.end();
         if expand_groups {
-            let mut out = String::new();
-            caps.expand(replacement, &mut out);
-            out
+            // As `caps.expand` does it, but with groups that keep the line endings they had.
+            regex_automata::util::interpolate::string(
+                replacement,
+                |group, out| {
+                    if let Some(m) = caps.get(group) {
+                        out.push_str(&original[m.range()]);
+                    }
+                },
+                |name| re.capture_names().position(|n| n == Some(name)),
+                &mut replaced,
+            );
         } else {
-            replacement.to_string()
+            replaced.push_str(replacement);
         }
-    });
+    }
     if count == 0 {
         return Ok(0);
     }
+    replaced.push_str(&original[done..]);
     text::write_encoded(path, replaced.as_bytes(), decoded.encoding, decoded.bom)?;
     Ok(count)
 }
@@ -557,6 +600,7 @@ fn replace_in_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn re(pattern: &str) -> regex::Regex {
         regex::RegexBuilder::new(pattern)
@@ -581,6 +625,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::invalid_regex)] // That it is invalid is what the test is about.
     fn counterexample_fix_regex_never_splits_utf8_and_budget_is_strict() {
         // Counterexample #1: regex::Regex rejects raw byte match (? -u)\xA9 that would split 'é'
         assert!(regex::RegexBuilder::new(r"(?-u)\xA9").build().is_err());
@@ -649,7 +694,7 @@ mod tests {
     #[test]
     fn respects_budget_skips_empty_and_whole_word() {
         let text = "a a a a a a";
-        assert_eq!(find_matches(text, &re("a"), 3).1, true);
+        assert!(find_matches(text, &re("a"), 3).1);
         assert_eq!(find_matches(text, &re("a"), 6), (find_matches(text, &re("a"), 6).0, false));
         assert!(find_matches(text, &re("z*"), 10).0.is_empty());
 
@@ -663,6 +708,98 @@ mod tests {
             max_results: None,
         };
         assert_eq!(find_matches("a.b axb xa.b a.b!", &opts.build_regex().unwrap(), 10).0.len(), 2);
+        let count = |query: &str, text: &str| {
+            let re = SearchOptions { query: query.into(), ..opts.clone() }.build_regex().unwrap();
+            find_matches(text, &re, 10).0.len()
+        };
+        assert_eq!(count("$name", "$name $names a$name ($name)"), 3);
+        assert_eq!(count("foo(", "foo(1) xfoo(2) foo(bar)"), 2);
+        assert_eq!(count("--", "a -- b--c"), 2);
+        assert_eq!(count("né", "né néon"), 1);
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("textlite-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn counts_lines_that_end_with_cr_only() {
+        let dir = scratch("cr");
+        let path = dir.join("classic.txt");
+        fs::write(&path, b"one\rtwo\rthree needle\r").unwrap();
+        let text = read_text_for_search(&path, None).unwrap();
+        let (found, _) = find_matches(&text, &re("needle"), 10);
+        assert_eq!((found[0].line, found[0].col), (3, 6));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lists_files_in_a_stable_order() {
+        let dir = scratch("list");
+        for i in 0..300 {
+            let sub = dir.join(format!("d{}", i % 7));
+            fs::create_dir_all(&sub).unwrap();
+            fs::write(sub.join(format!("f{i}.txt")), b"x").unwrap();
+        }
+        let list = || list_files(dir.to_string_lossy().into_owned(), None).unwrap().files;
+        let first = list();
+        assert_eq!(first.len(), 300);
+        assert!(first.is_sorted());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn replace_changes_what_the_search_showed_when_lines_end_with_cr() {
+        let dir = scratch("cr-replace");
+        let path = dir.join("classic.txt");
+        fs::write(&path, b"foo one\rkeep\rfoo two\r").unwrap();
+        assert_eq!(replace_in_file(&path, &re("foo[^\\n]*"), None, "x", true), Ok(2));
+        assert_eq!(fs::read(&path).unwrap(), b"x\rkeep\rx\r");
+        assert_eq!(replace_in_file(&path, &re("(x\\nkeep)"), None, "[$1]", true), Ok(1));
+        assert_eq!(fs::read(&path).unwrap(), b"[x\rkeep]\rx\r");
+        // Beside other line endings each stays what it is.
+        fs::write(&path, b"10%\r20%\rdone\nfoo\r\n").unwrap();
+        assert_eq!(replace_in_file(&path, &re("foo"), None, "bar", false), Ok(1));
+        assert_eq!(fs::read(&path).unwrap(), b"10%\r20%\rdone\nbar\r\n");
+        assert_eq!(replace_in_file(&path, &re("(?P<all>10%\\s20%)"), None, "[$1|${all}|$$|$9]", true), Ok(1));
+        assert_eq!(fs::read(&path).unwrap(), b"[10%\r20%|10%\r20%|$|]\rdone\nbar\r\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn replace_reports_files_it_did_not_look_at() {
+        let dir = scratch("unread");
+        assert!(replace_in_file(&dir.join("absent.txt"), &re("x"), None, "y", false).is_err());
+        let sized = |name: &str, start: &[u8]| {
+            let path = dir.join(name);
+            fs::write(&path, start).unwrap();
+            let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_len(MAX_SEARCH_FILE + 1).unwrap();
+            path
+        };
+        // Filled up with zeros, so it looks binary unless the text at the start is long enough.
+        let log = sized("huge.log", &b"line\n".repeat(20_000));
+        assert!(replace_in_file(&log, &re("line"), None, "y", false).is_err());
+        let video = sized("huge.bin", b"line\0");
+        assert_eq!(replace_in_file(&video, &re("line"), None, "y", false), Ok(0));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn replace_reports_files_it_cannot_read_completely() {
+        let dir = scratch("lossy");
+        let path = dir.join("broken.txt");
+        // UTF-8 with a byte order mark, so the encoding is certain, and one invalid byte.
+        let bytes = b"\xEF\xBB\xBFneedle \xFF end".to_vec();
+        fs::write(&path, &bytes).unwrap();
+        assert!(replace_in_file(&path, &re("needle"), None, "x", false).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        // Without a match there is nothing to report.
+        assert_eq!(replace_in_file(&path, &re("absent"), None, "x", false), Ok(0));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

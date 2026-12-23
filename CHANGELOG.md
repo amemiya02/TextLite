@@ -4,6 +4,61 @@ All notable changes to TextLite are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Settings dialog** (`Ctrl+,`): every setting with a short explanation, searchable, applied at
+  once, and resettable one by one. The file is still there: **Preferences: Edit Settings as JSON**.
+- The menu bar works from the keyboard (`Alt` or `F10`), also while it is hidden. So do the tabs and
+  the results of Find in Files.
+- Tabs with the same name show the folders that tell them apart, and a button lists all tabs when
+  they do not fit.
+- The status bar warns about files with mixed line endings. Files with CR-only line endings keep
+  them.
+- New files can be created with their folders: `docs/notes.md`.
+
+### Changed
+
+- Seven menus instead of eight, and no command in two places. The rest is in the command palette.
+- A long macro shows its progress and can be cancelled, instead of blocking the window and giving
+  up after ten seconds.
+- Find in Files keeps the last results on screen until the new ones are there. Its file filters are
+  folded away, and count only while they are visible.
+- Closing several unsaved files asks once, not once per file.
+- The text of the interface, and comments in code, now have a contrast of at least 4.5:1 in every
+  theme. The other syntax colours are as the themes define them.
+- Find takes a selection of several lines as it is, and the fields of the find bar can hold line
+  breaks (`Shift+Enter` in the replace field). In exchange, `\n` and `\t` in a plain search or
+  replacement mean what they say, so `C:\new` can be found. In regular expressions they still stand
+  for a line break and a tab.
+- **Reset All Settings** asks first and keeps your keyboard shortcuts.
+- Much faster: typing in large files, folders with thousands of files, and changing settings with
+  many tabs open. Large files have a minimap too.
+
+### Fixed
+
+- Unsaved text is recovered when the session file is damaged or does not mention it.
+- Text typed without a pause is backed up as well.
+- A settings file with a mistake in it is no longer overwritten with the defaults.
+- Saving, or closing with **Save**, while an automatic save was running did nothing.
+- **Save All** skipped files that had never been saved.
+- After a restart, saving restored text asks before it overwrites what another program has written to
+  the file in the meantime.
+- Saving asks before it overwrites a file that did not exist when it was opened, if another program
+  has created it since.
+- Backups, settings and the list of open files are left alone, instead of being replaced, if they
+  cannot be read at the start because another program is using them.
+- Deleting a folder in the explorer keeps open a tab whose file was already gone.
+- Saving kept neither the hidden attribute nor special permissions and alternate streams (Windows).
+- **Replace in Files** silently skipped files it could not read, or not completely; it now lists them.
+- `Enter`, `Escape` and the arrow keys no longer act on a search field or a list while an input
+  method is open.
+- **Whole word** never found words that begin or end with a symbol, such as `$name`.
+- The match count of the find bar could differ from what **Find Next** visits.
+- Deleting a file in the explorer closes its tab, unless it has unsaved changes.
+- Go to File stayed empty after switching folders quickly.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

@@ -1,7 +1,7 @@
 // Accessible modal dialogs (native <dialog closedby="any"> + top-layer animations)
 // and toast notifications.
 
-import { h, iconButton } from "../core/util";
+import { h, icon, iconButton } from "./dom";
 
 export interface DialogButton {
   id: string;
@@ -184,6 +184,19 @@ export function promptDialog(options: PromptOptions): Promise<string | null> {
   }, null);
 }
 
+/** For work that takes long enough to wonder about. `onCancel` runs if the user stops it. */
+export function progressDialog(title: string, onCancel: () => void): Progress {
+  const message = h("p", { class: "modal-message", role: "status" });
+  let finish = () => {};
+  void runModal<"done" | "cancel">((dialog, close) => {
+    finish = () => close("done");
+    const stop = h("button", { class: "button", type: "button", onClick: () => close("cancel") }, "Cancel");
+    dialog.append(h("h2", { class: "modal-title" }, title), message, h("div", { class: "modal-buttons" }, stop));
+    queueMicrotask(() => stop.focus());
+  }, "cancel").then((how) => how === "cancel" && onCancel());
+  return { update: (text) => void (message.textContent = text), close: () => finish() };
+}
+
 // ---- toasts -----------------------------------------------------------------
 
 export interface ToastAction {
@@ -211,14 +224,14 @@ function dismissToast(el: HTMLElement): void {
   setTimeout(() => el.remove(), 170);
 }
 
-export interface ProgressToast {
+export interface Progress {
   update(message: string): void;
   close(): void;
 }
 
-export function progressToast(message: string): ProgressToast {
+export function progressToast(message: string): Progress {
   const body = h("div", { class: "toast-body" }, message);
-  const el = h("div", { class: "toast info" }, body);
+  const el = h("div", { class: "toast info" }, icon("info"), body);
   toasts().append(el);
   return {
     update: (next) => void (body.textContent = next),
@@ -229,10 +242,18 @@ export function progressToast(message: string): ProgressToast {
 export function toast(message: string, options: ToastOptions = {}): () => void {
   const type = options.type ?? "info";
   const timeout = options.timeout ?? (options.actions?.length ? 0 : type === "error" ? 8000 : 4000);
-  const dismiss = (): void => dismissToast(el);
+  const dismiss = (): void => {
+    clearTimeout(timer);
+    dismissToast(el);
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // It stays as long as it is being read or used.
+  const hold = () => clearTimeout(timer);
+  const release = () => void (timeout > 0 && (hold(), (timer = setTimeout(dismiss, timeout))));
   const el: HTMLDivElement = h(
     "div",
-    { class: `toast ${type}` },
+    { class: `toast ${type}`, role: type === "error" ? "alert" : null, onMouseenter: hold, onMouseleave: release, onFocusin: hold, onFocusout: release },
+    icon(type),
     h("div", { class: "toast-body" }, message),
     options.actions?.length
       ? h(
@@ -243,9 +264,11 @@ export function toast(message: string, options: ToastOptions = {}): () => void {
           ),
         )
       : null,
-    iconButton("close", "Dismiss", dismiss, "toast-close", 14),
+    iconButton("close", "Dismiss", dismiss, "", 14),
   );
+  // The same message again replaces the one that is still there. Callers word theirs so that two about different things differ.
+  for (const old of toasts().children) if (old.querySelector(".toast-body")?.textContent === message) old.remove();
   toasts().append(el);
-  if (timeout > 0) setTimeout(dismiss, timeout);
+  release();
   return dismiss;
 }

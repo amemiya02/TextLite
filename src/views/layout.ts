@@ -1,14 +1,14 @@
 // Window shell: menu bar, collapsible sidebar (explorer / search), tabs, editor, status bar.
 
-import type { UiApi } from "../appCommands";
 import { commandKey, getCommand, keyLabel } from "../core/commands";
-import { settings } from "../core/settings";
-import { clamp, h, icon } from "../core/util";
-import { workspace } from "../core/workspace";
+import { schema, settings } from "../core/settings";
+import { clamp } from "../core/util";
+import { h, icon } from "../ui/dom";
+import { workspace } from "../workspace/workspace";
 import { createExplorer, type Explorer } from "./explorer";
-import { createMarkdownPreview } from "./markdownPreview";
+import { createMarkdownPreview, type MarkdownPreview } from "./markdownPreview";
 import { createMenuBar, type MenuDefinition } from "./menubar";
-import { createEditorPanes } from "./panes";
+import { createEditorPanes } from "./editorPanes";
 import { createSearchView } from "./searchView";
 import { createStatusBar } from "./statusbar";
 import { createTabs } from "./tabs";
@@ -16,8 +16,15 @@ import { createWelcome } from "./welcome";
 
 type SidebarView = "explorer" | "search";
 
-export interface Layout extends UiApi {
+const SIDEBAR = schema.sidebarWidth;
+const KEY_STEP = 16;
+
+/** What commands can do with the window. */
+export interface Layout {
   explorer: Explorer;
+  preview: MarkdownPreview;
+  showSidebar(view: SidebarView): void;
+  focusSearch(query?: string): void;
 }
 
 export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout {
@@ -28,8 +35,8 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
   const search = createSearchView();
   const views: Record<SidebarView, HTMLElement> = { explorer: explorer.el, search: search.el };
   const switches: Record<SidebarView, HTMLButtonElement> = {
-    explorer: h("button", { class: "sidebar-switch-button", type: "button", onClick: () => pickView("explorer") }, icon("files")),
-    search: h("button", { class: "sidebar-switch-button", type: "button", onClick: () => pickView("search") }, icon("search")),
+    explorer: h("button", { class: "sidebar-switch-button", type: "button", onClick: () => pickView("explorer") }, icon("files"), h("span", { class: "sidebar-switch-label" }, "Files")),
+    search: h("button", { class: "sidebar-switch-button", type: "button", onClick: () => pickView("search") }, icon("search"), h("span", { class: "sidebar-switch-label" }, "Search")),
   };
   let currentView: SidebarView = workspace.uiState.sidebarView === "search" ? "search" : "explorer";
 
@@ -97,10 +104,13 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
   settings.onChange((changed) => {
     if (changed.includes("showSidebar")) syncCollapsed();
     if (changed.includes("keybindings")) syncTitles();
+    if (changed.includes("sidebarWidth")) announceWidth();
   });
 
   const sidebar = h("aside", { class: "sidebar" }, switchBar, explorer.el, search.el);
-  const resizer = h("div", { class: "sidebar-resizer", role: "separator", "aria-orientation": "vertical" });
+  const resizer = h("div", { class: "sidebar-resizer", role: "separator", tabIndex: 0, "aria-orientation": "vertical", "aria-label": "Resize sidebar", "aria-valuemin": String(SIDEBAR.min), "aria-valuemax": String(SIDEBAR.max) });
+  const announceWidth = () => resizer.setAttribute("aria-valuenow", String(settings.get("sidebarWidth")));
+  announceWidth();
   const content = h("main", { class: "content" }, createTabs(), h("div", { class: "editor-area" }, panes, ...preview.elements, createWelcome()));
   root.append(createMenuBar(menus), h("div", { class: "main" }, sidebar, resizer, content), createStatusBar());
   showView(currentView);
@@ -114,7 +124,7 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
     let width = settings.get("sidebarWidth");
     const left = sidebar.getBoundingClientRect().left;
     const move = (ev: PointerEvent) => {
-      width = clamp(ev.clientX - left, 150, Math.min(700, window.innerWidth - 200));
+      width = clamp(ev.clientX - left, SIDEBAR.min, Math.min(SIDEBAR.max, window.innerWidth - 200));
       document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
     };
     const up = () => {
@@ -127,7 +137,13 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
     resizer.addEventListener("pointerup", up, { once: true });
     resizer.addEventListener("pointercancel", up, { once: true });
   });
-  resizer.addEventListener("dblclick", () => settings.set({ sidebarWidth: 250 }));
+  resizer.addEventListener("dblclick", () => settings.set({ sidebarWidth: SIDEBAR.value }));
+  resizer.addEventListener("keydown", (e) => {
+    const step = e.key === "ArrowLeft" ? -KEY_STEP : e.key === "ArrowRight" ? KEY_STEP : 0;
+    if (!step || e.altKey || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    settings.set({ sidebarWidth: settings.get("sidebarWidth") + step });
+  });
 
   workspace.events.on("restored", () => { if (workspace.uiState.sidebarView === "search") showView("search"); });
   workspace.events.on("folderOpened", () => {
@@ -138,7 +154,7 @@ export function createLayout(root: HTMLElement, menus: MenuDefinition[]): Layout
 
   return {
     explorer,
-    preview: () => preview,
+    preview,
     showSidebar(view) {
       if (!settings.get("showSidebar")) settings.set({ showSidebar: true });
       showView(view);

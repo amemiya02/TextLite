@@ -15,9 +15,9 @@ import {
   type Command,
 } from "../core/commands";
 import { settings } from "../core/settings";
-import { h } from "../core/util";
-import { runModal } from "./dialogs";
-import { filterItems, openQuickPick, type PickItem } from "./quickpick";
+import { h } from "../ui/dom";
+import { runModal } from "../ui/dialogs";
+import { filterItems, openQuickPick, type PickItem } from "../ui/quickpick";
 
 type Choice = { action: "save"; key: string } | { action: "remove" } | { action: "reset" } | null;
 

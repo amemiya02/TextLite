@@ -1,6 +1,7 @@
 // In-browser stand-in for the Rust backend, used by `npm run dev` and tests.
 
-import type { Backend, DirEntry, FileStat, SearchEvent, SearchMatch, SearchOptions } from "./backend";
+import { version } from "../../package.json";
+import type { Backend, DirEntry, Eol, FileStat, SearchEvent, SearchMatch, SearchOptions } from "./backend";
 
 const ROOT = "/demo";
 const STATE_PREFIX = "textlite:";
@@ -31,6 +32,13 @@ function seed(): Map<string, { text: string; mtime: number }> {
   return new Map(Object.entries(entries).map(([rel, text]) => [`${ROOT}/${rel}`, { text, mtime: now }]));
 }
 
+function lineEndings(text: string): { eol: Eol | ""; mixedEol: boolean } {
+  const crlf = text.split("\r\n").length - 1;
+  const lf = text.split("\n").length - 1 - crlf;
+  const cr = text.split("\r").length - 1 - crlf;
+  return { eol: lf + crlf ? (lf >= crlf ? "lf" : "crlf") : cr ? "cr" : "", mixedEol: [lf, crlf, cr].filter(Boolean).length > 1 };
+}
+
 export function createWebBackend(): Backend {
   const files = seed();
   const emptyDirs = new Set<string>();
@@ -49,8 +57,8 @@ export function createWebBackend(): Backend {
   };
   const buildRegex = (o: SearchOptions) => {
     let src = o.regex ? o.query : o.query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (o.wholeWord) src = `\\b(?:${src})\\b`;
-    return new RegExp(src, o.caseSensitive ? "gm" : "gim");
+    if (o.wholeWord) src = `(?:(?<![\\p{L}\\p{N}_])|(?![\\p{L}\\p{N}_]))(?:${src})(?:(?<![\\p{L}\\p{N}_])|(?![\\p{L}\\p{N}_]))`;
+    return new RegExp(src, o.caseSensitive ? "gmu" : "gimu");
   };
 
   return {
@@ -62,7 +70,7 @@ export function createWebBackend(): Backend {
         text: f.text,
         encoding: "UTF-8",
         bom: false,
-        eol: f.text.includes("\r\n") ? "crlf" : f.text.includes("\n") ? "lf" : "",
+        ...lineEndings(f.text),
         binary: false,
         lossy: false,
         ...statOf(p)!,
@@ -213,13 +221,13 @@ export function createWebBackend(): Backend {
       }
       return { files: fileCount, replacements, errors: [] };
     },
-    appInfo: async () => ({ version: "0.4.0", os: "browser", arch: "preview", debug: true }),
+    appInfo: async () => ({ version, os: "browser", arch: "preview", debug: true }),
     async checkForUpdate() {
-      const version = localStorage.getItem("textlite:mock-update");
-      if (!version) return null;
+      const next = localStorage.getItem("textlite:mock-update");
+      if (!next) return null;
       return {
-        version,
-        currentVersion: "0.4.0",
+        version: next,
+        currentVersion: version,
         notes: "",
         async download(onProgress) {
           for (let downloaded = 0; downloaded <= 4_000_000; downloaded += 500_000) {

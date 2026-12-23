@@ -1,22 +1,28 @@
 import "./styles/themes.css";
 import "./styles/app.css";
 
-import { menuDefinitions, registerAppCommands } from "./appCommands";
+import { menuDefinitions, registerAppCommands } from "./app/commands";
 import { backend, initBackend } from "./core/backend";
 import { handleGlobalKeydown, runCommand, setKeyOverrides } from "./core/commands";
-import { settings, type Settings } from "./core/settings";
-import { basename, errorMessage } from "./core/util";
-import { workspace } from "./core/workspace";
-import { applyTheme, onSystemThemeChange } from "./themes";
-import { checkForUpdates } from "./updater";
-import { toast } from "./ui/dialogs";
+import { settings, type SettingKey } from "./core/settings";
+import { basename } from "./core/paths";
+import { errorMessage } from "./core/util";
+import { workspace } from "./workspace/workspace";
+import { applyTheme, onSystemThemeChange } from "./core/themes";
+import { checkForUpdates } from "./app/updater";
+import { modalOpen, toast } from "./ui/dialogs";
 import { loadFileIcons } from "./ui/fileIcons";
-import { createLayout, type Layout } from "./ui/layout";
+import { createLayout, type Layout } from "./views/layout";
 import { menuOpen } from "./ui/menu";
 
-const INDENT_KEYS: (keyof Settings)[] = ["tabSize", "insertSpaces", "detectIndentation"];
+const INDENT_KEYS: SettingKey[] = ["tabSize", "insertSpaces", "detectIndentation"];
+/** What the editors have to be set up again for. Everything else is a matter of CSS, or read when it is needed. */
+const EDITOR_KEYS = new Set<SettingKey>([
+  ...INDENT_KEYS, "theme", "fontFamily", "fontSize", "lineHeight", "fontLigatures", "wordWrap", "lineNumbers", "minimap", "indentGuides",
+  "renderWhitespace", "highlightActiveLine", "scrollPastEnd", "autoCloseBrackets", "autocomplete",
+]);
 
-function applySettings(changed?: (keyof Settings)[]): void {
+function applySettings(changed?: SettingKey[]): void {
   const s = settings.value;
   const root = document.documentElement;
   root.style.setProperty("--ed-font", s.fontFamily);
@@ -30,8 +36,8 @@ function applySettings(changed?: (keyof Settings)[]): void {
   app.classList.toggle("hide-menubar", !s.showMenuBar);
   // On the root element: pickers live outside #app.
   root.classList.toggle("no-file-icons", !s.fileIcons);
-  applyTheme(s.theme);
-  workspace.reconfigureAll(!!changed?.some((key) => INDENT_KEYS.includes(key)));
+  if (!changed || changed.includes("theme")) applyTheme(s.theme);
+  if (!changed || changed.some((key) => EDITOR_KEYS.has(key))) workspace.reconfigureAll(!!changed?.some((key) => INDENT_KEYS.includes(key)));
   workspace.syncSettingsDoc();
 }
 
@@ -46,17 +52,12 @@ function updateTitle(): void {
 
 async function start(): Promise<void> {
   await initBackend();
-  await settings.load();
+  const problem = await settings.load();
   applyTheme(settings.get("theme"));
 
-  // Commands are registered first so the UI can look them up while it builds;
-  // they only reach for the layout when run.
+  // Commands are registered first so the UI can look them up while it builds.
   let layout: Layout;
-  registerAppCommands({
-    showSidebar: (view) => layout.showSidebar(view),
-    focusSearch: (query) => layout.focusSearch(query),
-    preview: () => layout.preview(),
-  });
+  registerAppCommands(() => layout);
   // The user's shortcuts go in before anything shows a shortcut, and again
   // whenever they change. A bad entry is reported, never fatal.
   const applyKeybindings = (report: boolean) => {
@@ -86,7 +87,7 @@ async function start(): Promise<void> {
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!menuOpen()) handleGlobalKeydown(e);
+      if (!menuOpen()) handleGlobalKeydown(e, modalOpen());
     },
     true,
   );
@@ -99,7 +100,7 @@ async function start(): Promise<void> {
   window.addEventListener("mouseup", (e) => {
     if (e.button !== 3 && e.button !== 4) return;
     e.preventDefault();
-    void runCommand(e.button === 3 ? "go.back" : "go.forward");
+    if (!modalOpen()) void runCommand(e.button === 3 ? "go.back" : "go.forward");
   });
 
   workspace.events.on("active", updateTitle);
@@ -108,6 +109,15 @@ async function start(): Promise<void> {
 
   await workspace.restoreSession();
   updateTitle();
+  if (problem) {
+    const { damaged } = problem;
+    toast(
+      damaged == null
+        ? "The settings file could not be read, so TextLite started with the default settings. Changes to them are not kept until the next start."
+        : "The settings file is damaged, so TextLite started with the default settings.",
+      { type: "warning", timeout: 0, actions: damaged == null ? [] : [{ label: "Show the Damaged File", run: () => workspace.newFile(damaged) }] },
+    );
+  }
 
   // Handle for the developer console and the automated smoke test.
   Object.assign(window, { textlite: { workspace, settings, backend, runCommand, ready: true } });

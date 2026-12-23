@@ -107,7 +107,7 @@ describe("commands & shortcuts property tests (historical bug c5c44fe + countere
 
     // While modal is open, Mod+R MUST NOT fire the command
     const ev = new KeyboardEvent("keydown", { key: "r", code: "KeyR", ctrlKey: true, cancelable: true });
-    handleGlobalKeydown(ev);
+    handleGlobalKeydown(ev, modalOpen());
     expect(fired).not.toHaveBeenCalled();
 
     closeFn("done");
@@ -116,7 +116,7 @@ describe("commands & shortcuts property tests (historical bug c5c44fe + countere
 
     // After modal closes, Mod+R fires the command
     const ev2 = new KeyboardEvent("keydown", { key: "r", code: "KeyR", ctrlKey: true, cancelable: true });
-    handleGlobalKeydown(ev2);
+    handleGlobalKeydown(ev2, modalOpen());
     expect(fired).toHaveBeenCalledTimes(1);
     expect(ev2.defaultPrevented).toBe(true);
   });

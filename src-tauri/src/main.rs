@@ -58,6 +58,7 @@ struct FileMeta {
     encoding: String,
     bom: bool,
     eol: &'static str,
+    mixed_eol: bool,
     mtime: f64,
     size: u64,
     readonly: bool,
@@ -85,10 +86,12 @@ async fn read_file(path: String, encoding: Option<String>) -> CmdResult<Response
         let bytes = fs::read(p).map_err(err)?;
         let size = bytes.len() as u64;
         let decoded = text::decode(bytes, encoding.as_deref())?;
+        let (eol, mixed_eol) = text::detect_eol(&decoded.text);
         let header = serde_json::to_vec(&FileMeta {
             encoding: decoded.encoding.to_string(),
             bom: decoded.bom,
-            eol: text::detect_eol(&decoded.text),
+            eol,
+            mixed_eol,
             mtime: mtime_ms(&meta),
             size,
             readonly: meta.permissions().readonly(),
@@ -163,8 +166,52 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Writes atomically where possible: temp file in the same folder, then rename.
+/// Puts `from` in the place of the existing file `to`, which keeps its attributes,
+/// permissions, alternate streams and creation time.
+#[cfg(windows)]
+fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        ReplaceFileW, REPLACEFILE_IGNORE_ACL_ERRORS, REPLACEFILE_IGNORE_MERGE_ERRORS,
+    };
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both are null-terminated strings that live until the call returns; the
+    // other pointers may be null.
+    let ok = unsafe {
+        ReplaceFileW(
+            to.as_ptr(),
+            from.as_ptr(),
+            std::ptr::null(),
+            REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::set_permissions(from, fs::metadata(to)?.permissions())?;
+    fs::rename(from, to)
+}
+
+/// Writes a document atomically where possible: temp file in the same folder, then swap.
 pub fn atomic_write(path: &Path, chunks: &[&[u8]]) -> std::io::Result<()> {
+    write_and_swap(path, chunks, replace_file)
+}
+
+/// `swap` may fail if the file system cannot do it. Then the file is renamed.
+fn write_and_swap(
+    path: &Path,
+    chunks: &[&[u8]],
+    swap: fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let existing = fs::metadata(&target).ok();
     if existing.as_ref().is_some_and(|m| m.permissions().readonly()) {
@@ -202,10 +249,7 @@ pub fn atomic_write(path: &Path, chunks: &[&[u8]]) -> std::io::Result<()> {
         return Err(e);
     }
     drop(file);
-    if let Some(meta) = &existing {
-        let _ = fs::set_permissions(&tmp, meta.permissions());
-    }
-    if fs::rename(&tmp, &target).is_ok() {
+    if (existing.is_some() && swap(&tmp, &target).is_ok()) || fs::rename(&tmp, &target).is_ok() {
         return Ok(());
     }
     match fs::File::create(&target).and_then(|mut f| write_all(&mut f)) {
@@ -405,7 +449,8 @@ fn load_state(app: AppHandle, key: String) -> CmdResult<Option<String>> {
 
 #[tauri::command(async)]
 fn save_state(app: AppHandle, key: String, value: String) -> CmdResult<()> {
-    atomic_write(&state_file(&app, &key)?, &[value.as_bytes()]).map_err(err)
+    // These have no attributes to keep, so a plain rename does: it is one step, and faster.
+    write_and_swap(&state_file(&app, &key)?, &[value.as_bytes()], |from, to| fs::rename(from, to)).map_err(err)
 }
 
 #[tauri::command(async)]
@@ -419,14 +464,24 @@ fn delete_state(app: AppHandle, key: String) -> CmdResult<()> {
 
 #[tauri::command(async)]
 fn list_state(app: AppHandle, prefix: String) -> CmdResult<Vec<String>> {
-    let Ok(read) = fs::read_dir(state_dir(&app)?) else {
-        return Ok(vec![]);
+    names_in(&state_dir(&app)?, &prefix).map_err(err)
+}
+
+/// The caller has to know if this failed: files that are not listed count as not there.
+fn names_in(dir: &Path, prefix: &str) -> std::io::Result<Vec<String>> {
+    let read = match fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e),
     };
-    Ok(read
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with(&prefix) && !n.ends_with(".tltmp"))
-        .collect())
+    let mut names = vec![];
+    for entry in read {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name.starts_with(prefix) && !name.ends_with(".tltmp") {
+            names.push(name);
+        }
+    }
+    Ok(names)
 }
 
 // ---------------------------------------------------------------------------
@@ -591,6 +646,48 @@ mod tests {
         ] {
             assert_eq!(cmp_case_insensitive(a, b), a.to_lowercase().cmp(&b.to_lowercase()));
         }
+    }
+
+    #[test]
+    fn lists_state_files_and_says_when_it_cannot() {
+        let dir = std::env::temp_dir().join(format!("textlite-state-{}", std::process::id()));
+        assert_eq!(names_in(&dir, "backup-").unwrap(), Vec::<String>::new());
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("backup-1");
+        let rename = |from: &Path, to: &Path| fs::rename(from, to);
+        write_and_swap(&file, &[b"old"], rename).unwrap();
+        write_and_swap(&file, &[b"new"], rename).unwrap();
+        fs::write(dir.join("session.json"), b"{}").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        assert_eq!(names_in(&dir, "backup-").unwrap(), ["backup-1"]);
+        // A file is no folder: that is not the same as an empty one.
+        assert!(names_in(&file, "backup-").is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn saving_keeps_what_windows_stores_besides_the_text() {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        const HIDDEN: u32 = 2;
+        let dir = std::env::temp_dir().join(format!("textlite-attributes-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("notes.txt");
+        let mut hidden = fs::OpenOptions::new();
+        hidden.write(true).create_new(true).attributes(HIDDEN);
+        hidden.open(&path).unwrap().write_all(b"old").unwrap();
+        let stream = dir.join("notes.txt:mark");
+        fs::write(&stream, b"kept").unwrap();
+        let created = fs::metadata(&path).unwrap().creation_time();
+
+        atomic_write(&path, &[b"new ", b"text"]).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"new text");
+        assert_eq!(fs::metadata(&path).unwrap().file_attributes() & HIDDEN, HIDDEN);
+        assert_eq!(fs::metadata(&path).unwrap().creation_time(), created);
+        assert_eq!(fs::read(&stream).unwrap(), b"kept");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

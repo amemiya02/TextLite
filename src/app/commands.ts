@@ -1,4 +1,4 @@
-// Every command in the app, plus the menu bar and editor context menu.
+// Every command of the app, the menu bar, and the context menu of the editor.
 
 import {
   addCursorAbove,
@@ -19,35 +19,30 @@ import {
 import { foldAll, indentUnit, unfoldAll } from "@codemirror/language";
 import { findNext, findPrevious, selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
 import type { EditorView } from "@codemirror/view";
-import { backend } from "./core/backend";
-import { commandKey, getCommand, keyLabel, registerCommands, runCommand, type Command } from "./core/commands";
-import { settings, type Settings } from "./core/settings";
-import { clamp, errorMessage, isMac, isWindows } from "./core/util";
-import { workspace } from "./core/workspace";
-import { bookmarkLines, clearBookmarks, gotoBookmark, toggleBookmark } from "./editor/bookmarks";
-import { copied, pasted } from "./editor/clipboard";
-import { macroState } from "./editor/extensions";
-import { listMatches, openFind } from "./editor/findPanel";
-import { formatJson } from "./editor/json";
-import { languageNames } from "./editor/languages";
-import { isRecording, playMacro, readSteps, startRecording, stopRecording, type MacroStep } from "./editor/macros";
-import * as text from "./editor/textCommands";
-import { applyTheme, themes } from "./themes";
-import { confirmDialog, toast } from "./ui/dialogs";
-import { openKeybindings } from "./ui/keybindings";
-import { pickLocation } from "./ui/locations";
-import type { MarkdownPreview } from "./ui/markdownPreview";
-import { openMenu } from "./ui/menu";
-import type { MenuDefinition } from "./ui/menubar";
-import { openPalette, openRecent } from "./ui/palette";
-import { openQuickPick, pick } from "./ui/quickpick";
+import { backend } from "../core/backend";
+import { commandEvents, commandKey, getCommand, keyLabel, registerCommands, runCommand, type Command } from "../core/commands";
+import { schema, settings, type FlagKey } from "../core/settings";
+import { errorMessage, isMac, isWindows } from "../core/util";
+import { workspace } from "../workspace/workspace";
+import { bookmarkLines, clearBookmarks, gotoBookmark, toggleBookmark } from "../editor/bookmarks";
+import { copied, pasted } from "../editor/clipboard";
+import { macroState } from "../editor/extensions";
+import { listMatches, openFind } from "../editor/findPanel";
+import { formatJson } from "../editor/json";
+import { languageNames } from "../core/languages";
+import { isRecording, playMacro, readSteps, recordCommand, startRecording, stopRecording, type MacroStep } from "../editor/macros";
+import * as text from "../editor/textCommands";
+import { applyTheme, themes } from "../core/themes";
+import { confirmDialog, progressDialog, toast } from "../ui/dialogs";
+import { openKeybindings } from "../views/keybindings";
+import { pickLocation } from "../editor/locations";
+import type { Layout } from "../views/layout";
+import { openMenu } from "../ui/menu";
+import type { MenuDefinition } from "../views/menubar";
+import { openPalette, openRecent } from "../views/palette";
+import { openQuickPick, pick } from "../ui/quickpick";
+import { openSettingsDialog, resetSettings } from "../views/settingsDialog";
 import { checkForUpdates } from "./updater";
-
-export interface UiApi {
-  showSidebar(view: "explorer" | "search"): void;
-  focusSearch(query?: string): void;
-  preview(): MarkdownPreview;
-}
 
 const ENCODINGS: [string, string, boolean?][] = [
   ["UTF-8", "UTF-8"],
@@ -105,7 +100,7 @@ async function paste(): Promise<void> {
   view.focus();
 }
 
-const zoom = (d: number) => settings.set({ fontSize: d === 0 ? 14 : clamp(settings.get("fontSize") + d, 8, 40) });
+const zoom = (step: number) => settings.set({ fontSize: step ? settings.get("fontSize") + step : schema.fontSize.value });
 
 async function pickLanguage(): Promise<void> {
   const doc = activeDoc();
@@ -155,6 +150,7 @@ async function pickEol(): Promise<void> {
   const eol = await pick("Select line ending", [
     { label: "LF", description: "Unix, macOS", value: "lf" as const, checked: doc.eol === "lf" },
     { label: "CRLF", description: "Windows", value: "crlf" as const, checked: doc.eol === "crlf" },
+    ...(doc.eol === "cr" ? [{ label: "CR", description: "Mac OS 9 and earlier", value: "cr" as const, checked: true }] : []),
   ]);
   if (eol) workspace.setEol(doc, eol);
 }
@@ -267,12 +263,12 @@ async function play(times: number | "end"): Promise<void> {
   const { view } = workspace;
   try {
     const result = await playMacro(
-      { view, prepare: macroState, runCommand, withStage: (stage, fn) => workspace.withStage(stage, fn) },
+      { view, prepare: macroState, runCommand, withStage: (stage, fn) => workspace.withStage(stage, fn), progress: (onCancel) => progressDialog("Playing the macro…", onCancel) },
       savedMacro(),
       times,
     );
     if (result.stopped === "conflict") toast("The text changed while the macro was playing, so nothing was applied.", { type: "warning" });
-    else if (result.stopped === "limit") toast(`The macro was stopped after ${result.runs.toLocaleString()} runs because it took too long.`, { type: "warning" });
+    else if (result.stopped === "limit") toast(`The macro was stopped after ${result.runs.toLocaleString()} runs, the most that are played at once.`, { type: "warning" });
   } finally {
     playing = false;
     view.focus();
@@ -304,7 +300,7 @@ async function about(): Promise<void> {
     cancelId: "ok",
   });
   if (ans !== "notices") return;
-  const { ICONS_LICENSE } = await import("./ui/fileIcons.data");
+  const { ICONS_LICENSE } = await import("../ui/fileIcons.data");
   await confirmDialog({
     title: "Third-Party Notices",
     message: "The file-type icons are from Material Icon Theme.",
@@ -314,10 +310,12 @@ async function about(): Promise<void> {
   });
 }
 
-type BoolKey = { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings];
+/** Commands reach for the window only when they run, so they can be registered before it is built. */
+export function registerAppCommands(layout: () => Layout): void {
+  commandEvents.on("run", (command) => command.macro && recordCommand(command.id));
+  commandEvents.on("failed", ({ command, error }) => toast(`${command.title} failed: ${errorMessage(error)}`, { type: "error" }));
 
-export function registerAppCommands(ui: UiApi): void {
-  const toggle = (id: string, title: string, key: BoolKey, shortcut?: string): Command => ({
+  const toggle = (id: string, title: string, key: FlagKey, shortcut?: string): Command => ({
     id, title, category: "View", key: shortcut, run: () => settings.toggle(key), checked: () => settings.get(key),
   });
   const ed = (id: string, title: string, category: string, fn: (v: EditorView) => unknown, extra?: Partial<Command>): Command => ({
@@ -332,7 +330,7 @@ export function registerAppCommands(ui: UiApi): void {
     { id: "file.openRecent", title: "Open Recent…", category: "File", run: openRecent },
     { id: "file.save", title: "Save", category: "File", key: "Mod+S", enabled: hasDoc, run: () => workspace.save(workspace.active!) },
     { id: "file.saveAs", title: "Save As…", category: "File", key: "Mod+Shift+S", enabled: () => hasDoc() && workspace.active!.kind === "file", run: () => workspace.save(workspace.active!, { saveAs: true }) },
-    { id: "file.saveAll", title: "Save All", category: "File", run: () => workspace.saveAll() },
+    { id: "file.saveAll", title: "Save All", category: "File", enabled: () => workspace.docs.some((d) => d.dirty), run: () => workspace.saveAll() },
     { id: "file.revert", title: "Revert File", category: "File", enabled: () => !!activeDoc()?.path, run: () => workspace.reload(workspace.active!) },
     { id: "file.encoding", title: "Change Encoding…", category: "File", enabled: () => activeDoc()?.kind === "file", run: pickEncoding },
     { id: "file.eol", title: "Change Line Endings…", category: "File", enabled: () => activeDoc()?.kind === "file", run: pickEol },
@@ -396,7 +394,7 @@ export function registerAppCommands(ui: UiApi): void {
         const st = hasDoc() ? workspace.view.state : null;
         const sel = st?.selection.main;
         const seed = st && sel && !sel.empty ? st.sliceDoc(sel.from, sel.to) : "";
-        ui.focusSearch(seed && !seed.includes("\n") && seed.length < 200 ? seed : undefined);
+        layout().focusSearch(seed && !seed.includes("\n") && seed.length < 200 ? seed : undefined);
       },
     },
 
@@ -410,9 +408,9 @@ export function registerAppCommands(ui: UiApi): void {
     { id: "view.splitDown", title: "Split Editor Top and Bottom", category: "View", enabled: hasDoc, checked: () => workspace.panes.length > 1 && workspace.splitDirection === "column", run: () => workspace.toggleSplit("column") },
     { id: "view.otherPane", title: "Focus Other Pane", category: "View", key: "F6", enabled: () => workspace.panes.length > 1, run: () => workspace.focusOtherPane() },
     { id: "view.showBeside", title: "Show Tab in Other Pane", category: "View", enabled: hasDoc, run: () => workspace.openBeside(workspace.active!) },
-    { id: "view.markdownPreview", title: "Toggle Markdown Preview", category: "View", key: "Mod+Shift+V", enabled: () => ui.preview().available(), checked: () => ui.preview().isOpen(), run: () => ui.preview().toggle() },
+    { id: "view.markdownPreview", title: "Toggle Markdown Preview", category: "View", key: "Mod+Shift+V", enabled: () => layout().preview.available(), checked: () => layout().preview.isOpen(), run: () => layout().preview.toggle() },
     { id: "view.palette", title: "Command Palette…", category: "View", key: "Mod+Shift+P", altKeys: ["F1"], hidden: true, run: () => openPalette(">") },
-    { id: "view.explorer", title: "Show Explorer", category: "View", key: "Mod+Shift+E", run: () => ui.showSidebar("explorer") },
+    { id: "view.explorer", title: "Show Explorer", category: "View", key: "Mod+Shift+E", run: () => layout().showSidebar("explorer") },
     toggle("view.sidebar", "Toggle Sidebar", "showSidebar", "Mod+B"),
     toggle("view.statusBar", "Toggle Status Bar", "showStatusBar"),
     toggle("view.menuBar", "Toggle Menu Bar", "showMenuBar"),
@@ -452,8 +450,9 @@ export function registerAppCommands(ui: UiApi): void {
     })),
 
     // Preferences & Help
-    { id: "prefs.settings", title: "Open Settings", category: "Preferences", key: "Mod+,", run: () => workspace.openSettings() },
-    { id: "prefs.resetSettings", title: "Reset All Settings to Defaults", category: "Preferences", run: () => settings.replace({}) },
+    { id: "prefs.settings", title: "Settings…", category: "Preferences", key: "Mod+,", run: openSettingsDialog },
+    { id: "prefs.settingsFile", title: "Edit Settings as JSON", category: "Preferences", run: () => workspace.openSettings() },
+    { id: "prefs.resetSettings", title: "Reset All Settings…", category: "Preferences", run: resetSettings },
     { id: "prefs.keybindings", title: "Keyboard Shortcuts…", category: "Preferences", run: () => openKeybindings() },
     { id: "help.checkUpdates", title: "Check for Updates…", category: "Help", run: () => checkForUpdates(true) },
     { id: "help.about", title: "About TextLite", category: "Help", run: about },
@@ -476,12 +475,11 @@ export function registerAppCommands(ui: UiApi): void {
 }
 
 export const menuDefinitions: MenuDefinition[] = [
-  { label: "File", entries: ["file.new", "file.open", "file.openFolder", "file.openRecent", "-", "file.save", "file.saveAs", "file.saveAll", "-", "file.encoding", "file.eol", "file.revert", "-", "file.close", "file.closeAll", "file.reopenClosed", "file.closeFolder", "-", { command: "prefs.settings", label: "Settings" }, "prefs.keybindings", "-", "app.quit"] },
-  { label: "Edit", entries: ["edit.undo", "edit.redo", "-", "edit.cut", "edit.copy", "edit.paste", "-", "edit.toggleComment", "edit.toggleBlockComment", "edit.indent", "edit.outdent", "-", "edit.duplicateLine", "edit.deleteLine", "edit.moveLineUp", "edit.moveLineDown", "edit.joinLines", "-", "edit.sortLines", "edit.uniqueLines", "edit.upperCase", "edit.lowerCase", "edit.trimWhitespace"] },
+  { label: "File", entries: ["file.new", "file.open", "file.openFolder", "file.openRecent", "-", "file.save", "file.saveAs", "file.saveAll", "file.revert", "-", "file.close", "file.closeAll", "file.reopenClosed", "file.closeFolder", "-", "prefs.settings", "prefs.keybindings", "-", "app.quit"] },
+  { label: "Edit", entries: ["edit.undo", "edit.redo", "-", "edit.cut", "edit.copy", "edit.paste", "-", "find.find", "find.replace", "find.next", "find.previous", "find.listMatches", "find.inFiles", "-", "edit.toggleComment", "edit.toggleBlockComment", "-", "edit.duplicateLine", "edit.deleteLine", "edit.moveLineUp", "edit.moveLineDown", "edit.joinLines"] },
   { label: "Selection", entries: ["selection.all", "selection.line", "selection.expand", "-", "selection.nextOccurrence", "selection.allOccurrences", "-", "selection.cursorAbove", "selection.cursorBelow"] },
-  { label: "Find", entries: ["find.find", "find.replace", "find.next", "find.previous", "find.listMatches", "-", "find.inFiles"] },
-  { label: "View", entries: ["view.palette", "-", { command: "view.splitRight", label: "Split Side by Side" }, { command: "view.splitDown", label: "Split Top and Bottom" }, "view.otherPane", { command: "view.markdownPreview", label: "Markdown Preview" }, "-", { command: "view.sidebar", label: "Sidebar" }, { command: "view.statusBar", label: "Status Bar" }, { command: "view.minimap", label: "Minimap" }, { command: "view.fileIcons", label: "File Icons" }, "-", { command: "view.wordWrap", label: "Word Wrap" }, { command: "view.lineNumbers", label: "Line Numbers" }, { command: "view.indentGuides", label: "Indent Guides" }, { command: "view.whitespace", label: "Render Whitespace" }, "-", "view.zoomIn", "view.zoomOut", "view.zoomReset", "-", "view.theme", "editor.language", "editor.indentation", "-", { command: "view.fullscreen", label: "Full Screen" }] },
-  { label: "Go", entries: ["go.back", "go.forward", "-", "go.file", "go.symbol", "go.line", "go.bracket", "-", "bookmarks.toggle", "bookmarks.next", "bookmarks.previous", "bookmarks.list", "bookmarks.clear", "-", "go.nextTab", "go.previousTab", "file.reopenClosed"] },
-  { label: "Tools", entries: [{ command: "macro.toggle", label: "Record Macro" }, "macro.play", "macro.playMany", "-", "edit.formatJson", "edit.minifyJson", "edit.sortLinesNatural", "edit.reverseLines", "edit.removeEmptyLines"] },
-  { label: "Help", entries: [{ command: "view.palette", label: "All Commands…" }, "prefs.keybindings", "prefs.settings", "-", "help.checkUpdates", "help.about"] },
+  { label: "View", entries: [{ command: "view.splitRight", label: "Split Side by Side" }, { command: "view.splitDown", label: "Split Top and Bottom" }, { command: "view.markdownPreview", label: "Markdown Preview" }, "-", { command: "view.sidebar", label: "Sidebar" }, { command: "view.minimap", label: "Minimap" }, { command: "view.wordWrap", label: "Word Wrap" }, { command: "view.whitespace", label: "Whitespace" }, "-", "view.zoomIn", "view.zoomOut", "view.zoomReset", "-", "view.theme", { command: "view.fullscreen", label: "Full Screen" }] },
+  { label: "Go", entries: ["go.back", "go.forward", "-", "go.file", "go.symbol", "go.line", "go.bracket", "-", "bookmarks.toggle", "bookmarks.next", "bookmarks.previous", "bookmarks.list", "bookmarks.clear", "-", "go.nextTab", "go.previousTab"] },
+  { label: "Tools", entries: [{ command: "macro.toggle", label: "Record Macro" }, "macro.play", "macro.playMany", "-", "edit.formatJson", "edit.minifyJson", "-", "edit.sortLines", "edit.sortLinesNatural", "edit.reverseLines", "edit.uniqueLines", "edit.removeEmptyLines", "edit.trimWhitespace", "-", "edit.upperCase", "edit.lowerCase", "edit.titleCase"] },
+  { label: "Help", entries: [{ command: "view.palette", label: "All Commands…" }, "-", "help.checkUpdates", "help.about"] },
 ];

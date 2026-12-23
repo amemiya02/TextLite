@@ -1,11 +1,12 @@
 // A draggable divider between two areas. Positions are percentages of the container.
 
-import { clamp, h } from "../core/util";
-import type { SplitDirection } from "../core/workspace";
+import { clamp } from "../core/util";
+import { h } from "./dom";
 
 export interface SplitterOptions {
   label: string;
-  direction(): SplitDirection;
+  /** "row": the areas are side by side. */
+  direction(): "row" | "column";
   /** Position of the divider when double-clicked. */
   initial: number;
   get(): number;
@@ -18,11 +19,13 @@ const MIN = 15;
 const MAX = 85;
 
 export function createSplitter(options: SplitterOptions): HTMLElement {
-  const el = h("div", { class: "splitter", role: "separator", tabindex: "0", "aria-label": options.label });
+  const el = h("div", { class: "splitter", role: "separator", tabindex: "0", "aria-label": options.label, "aria-valuemin": String(MIN), "aria-valuemax": String(MAX) });
+  const announce = () => el.setAttribute("aria-valuenow", String(Math.round(options.get())));
   const move = (percent: number) => {
     options.set(clamp(percent, MIN, MAX));
-    el.setAttribute("aria-valuenow", String(Math.round(options.get())));
+    announce();
   };
+  announce();
 
   el.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;

@@ -1,9 +1,10 @@
 // The editor area: one pane, or two with a divider and a title bar each.
 
-import { h, iconButton } from "../core/util";
-import { workspace, type Pane } from "../core/workspace";
-import { fileIcon, setFileIcon } from "./fileIcons";
-import { createSplitter, storedPercent } from "./splitter";
+import { h, iconButton } from "../ui/dom";
+import type { Pane } from "../workspace/panes";
+import { workspace } from "../workspace/workspace";
+import { fileIcon, setFileIcon } from "../ui/fileIcons";
+import { createSplitter, storedPercent } from "../ui/splitter";
 
 interface Bar {
   el: HTMLElement;

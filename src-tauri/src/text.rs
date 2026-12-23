@@ -8,7 +8,6 @@ use crate::atomic_write;
 
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 const SNIFF_LEN: usize = 8192;
-const EOL_SAMPLE_LEN: usize = 256 * 1024;
 
 pub struct Decoded {
     pub text: String,
@@ -52,14 +51,13 @@ fn decode_as(bytes: &[u8], enc: &'static Encoding, binary: bool) -> Decoded {
 /// BOM-less UTF-16 shows up as mostly-ASCII text with every other byte zero and
 /// printable/whitespace code units (rejecting raw binary u16 arrays of control codes).
 fn sniff_utf16(bytes: &[u8]) -> Option<&'static Encoding> {
-    if bytes.len() < 4 || bytes.len() % 2 != 0 {
+    if bytes.len() < 4 || !bytes.len().is_multiple_of(2) {
         return None;
     }
     let sample = &bytes[..bytes.len().min(4096) & !1];
     let pairs = sample.len() / 2;
     let (mut even_zero, mut odd_zero, mut le_ctrl, mut be_ctrl) = (0usize, 0usize, 0usize, 0usize);
-    for chunk in sample.chunks_exact(2) {
-        let (a, b) = (chunk[0], chunk[1]);
+    for &[a, b] in sample.as_chunks::<2>().0 {
         if a == 0 {
             even_zero += 1;
         }
@@ -100,7 +98,7 @@ pub fn decode(bytes: Vec<u8>, forced: Option<&str>) -> Result<Decoded, String> {
         let binary = looks_binary(&bytes[3..]);
         return Ok(decode_as(&bytes, UTF_8, binary));
     }
-    if bytes.len() % 2 == 0 {
+    if bytes.len().is_multiple_of(2) {
         if bytes.starts_with(&[0xFF, 0xFE]) {
             return Ok(decode_as(&bytes, UTF_16LE, false));
         }
@@ -135,29 +133,31 @@ pub fn decode(bytes: Vec<u8>, forced: Option<&str>) -> Result<Decoded, String> {
     Ok(decode_as(&bytes, enc, binary))
 }
 
-/// "crlf", "lf", or "" when the text has no line breaks to judge by.
-/// Uses SIMD `memchr` and never splits a `\r\n` across the sample boundary.
-pub fn detect_eol(text: &str) -> &'static str {
+/// The line ending most lines have ("lf", "crlf", "cr", or "" without line breaks),
+/// and whether there are others. "cr" only if there is nothing else: beside others it is
+/// how programs redraw a progress line in a log, not how lines end.
+pub fn detect_eol(text: &str) -> (&'static str, bool) {
     let bytes = text.as_bytes();
-    let mut end = bytes.len().min(EOL_SAMPLE_LEN);
-    // Do not cut between `\r` and `\n` at the sample boundary.
-    if end > 0 && end < bytes.len() && bytes[end - 1] == b'\r' && bytes[end] == b'\n' {
-        end += 1;
-    }
-    let sample = &bytes[..end];
-    let (mut crlf, mut lf) = (0usize, 0usize);
-    for pos in memchr::memchr_iter(b'\n', sample) {
-        if pos > 0 && sample[pos - 1] == b'\r' {
+    let (mut lf, mut crlf, mut cr) = (0usize, 0usize, 0usize);
+    for pos in memchr::memchr2_iter(b'\n', b'\r', bytes) {
+        if bytes[pos] == b'\r' {
+            if bytes.get(pos + 1) != Some(&b'\n') {
+                cr += 1;
+            }
+        } else if pos > 0 && bytes[pos - 1] == b'\r' {
             crlf += 1;
         } else {
             lf += 1;
         }
     }
-    match (crlf, lf) {
-        (0, 0) => "",
-        _ if crlf > lf => "crlf",
-        _ => "lf",
-    }
+    let eol = match (lf, crlf, cr) {
+        (0, 0, 0) => "",
+        (0, 0, _) => "cr",
+        _ if lf >= crlf => "lf",
+        _ => "crlf",
+    };
+    let kinds = [lf, crlf, cr].into_iter().filter(|&n| n > 0).count();
+    (eol, kinds > 1)
 }
 
 pub enum Encoded {
@@ -233,13 +233,27 @@ mod tests {
     fn utf8_roundtrip_and_bom() {
         let d = decode("héllo\r\nwörld\r\n".as_bytes().to_vec(), None).unwrap();
         assert_eq!((d.encoding, d.bom, d.binary, d.lossy), ("UTF-8", false, false, false));
-        assert_eq!(detect_eol(&d.text), "crlf");
+        assert_eq!(detect_eol(&d.text), ("crlf", false));
 
         let mut with_bom = UTF8_BOM.to_vec();
         with_bom.extend_from_slice(b"abc\n");
         let d = decode(with_bom, None).unwrap();
         assert!(d.bom && !d.binary && d.text == "abc\n");
-        assert_eq!(detect_eol(&d.text), "lf");
+        assert_eq!(detect_eol(&d.text), ("lf", false));
+    }
+
+    #[test]
+    fn detects_line_endings_and_mixtures_anywhere_in_the_text() {
+        assert_eq!(detect_eol("no breaks"), ("", false));
+        assert_eq!(detect_eol("a\rb\rc\r"), ("cr", false));
+        assert_eq!(detect_eol("a\r\nb\r\nc\n"), ("crlf", true));
+        assert_eq!(detect_eol("a\nb\nprogress 1%\rprogress 2%\n"), ("lf", true));
+        // Mostly progress output: still a file whose lines end with \n.
+        assert_eq!(detect_eol("start\n1%\r2%\r3%\r4%\rdone\n"), ("lf", true));
+        assert_eq!(detect_eol("a\nb\r\n"), ("lf", true));
+        let far = format!("{}one\r\n", "line\n".repeat(200_000));
+        assert_eq!(detect_eol(&far), ("lf", true));
+        assert_eq!(detect_eol(&"line\r\n".repeat(200_000)), ("crlf", false));
     }
 
     #[test]
@@ -267,15 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn counterexample_fixes_eol_boundary_invalid_utf8_and_binary_sniffing() {
-        // Counterexample #2: CRLF crossing 256KB boundary
-        let mut big = "a".repeat(EOL_SAMPLE_LEN - 1);
-        big.push_str("\r\n");
-        for _ in 0..50 {
-            big.push_str("line\r\n");
-        }
-        assert_eq!(detect_eol(&big), "crlf");
-
+    fn counterexample_fixes_invalid_utf8_and_binary_sniffing() {
         // Counterexample #3: invalid UTF-8 rejected even when target is UTF-8
         assert!(encode(&[0xFF, 0xFE, 0x80], "UTF-8", false).is_err());
 

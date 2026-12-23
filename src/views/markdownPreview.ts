@@ -5,11 +5,15 @@ import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import "../styles/markdown.css";
 import { backend } from "../core/backend";
-import { clamp, h, resolveReference } from "../core/util";
-import { workspace, type Doc, type Pane } from "../core/workspace";
+import { resolveReference } from "../core/paths";
+import { clamp } from "../core/util";
+import { h } from "../ui/dom";
+import type { Doc } from "../workspace/doc";
+import type { Pane } from "../workspace/panes";
+import { workspace } from "../workspace/workspace";
 import { highlightStyle } from "../editor/extensions";
-import { toast } from "./dialogs";
-import { createSplitter, storedPercent } from "./splitter";
+import { toast } from "../ui/dialogs";
+import { createSplitter, storedPercent } from "../ui/splitter";
 
 export interface MarkdownPreview {
   /** Placed after the editor panes, in this order. */

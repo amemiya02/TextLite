@@ -54,6 +54,9 @@ fs.mkdirSync(p("ignored"));
 fs.writeFileSync(p(".gitignore"), "ignored/\n");
 fs.writeFileSync(p("a.txt"), "alpha needle\nbeta\ngamma needle needle\n");
 fs.writeFileSync(p("crlf.txt"), "one\r\ntwo\r\nthree\r\n");
+fs.writeFileSync(p("classic.txt"), "one\rtwo\r");
+fs.writeFileSync(p("mixed.txt"), "one\r\ntwo\r\nthree\n");
+if (process.platform === "win32") execFileSync("attrib", ["+h", p("classic.txt")]);
 fs.writeFileSync(p("sub", "code.rs"), "fn main() {\n    let needle = 1; // héllo 😀 needle\n}\n");
 fs.writeFileSync(p("ignored", "x.txt"), "needle in an ignored folder\n");
 fs.writeFileSync(p("gbk.txt"), pyGbk("encode", GBK_TEXT));
@@ -219,6 +222,26 @@ try {
     await w.save(d);
     return eol;`);
   check("keeps CRLF line endings", crlf === "crlf" && fs.readFileSync(p("crlf.txt"), "latin1") === "one\r\ntwo\r\nthree\r\nfour\r\n");
+
+  const classic = await cdp.run(`
+    const w = window.textlite.workspace;
+    const d = await w.openPath(${js(p("classic.txt"))});
+    w.view.dispatch({ changes: { from: d.state.doc.length, insert: "three\\n" } });
+    const saved = await w.save(d);
+    return { eol: d.eol, mixed: d.mixedEol, lines: d.state.doc.lines, saved };`);
+  check(
+    "keeps CR line endings, and the hidden attribute",
+    classic.saved && classic.eol === "cr" && !classic.mixed && classic.lines === 4 &&
+      fs.readFileSync(p("classic.txt"), "latin1") === "one\rtwo\rthree\r" &&
+      (process.platform !== "win32" || /^\s*A?\s+H/.test(execFileSync("attrib", [p("classic.txt")]).toString())),
+    js(classic),
+  );
+
+  const mixed = await cdp.run(`
+    const w = window.textlite.workspace;
+    const d = await w.openPath(${js(p("mixed.txt"))});
+    return { eol: d.eol, shown: [...document.querySelectorAll(".status-item")].map(e => e.textContent).find(t => /LF/.test(t)) };`);
+  check("says that a file mixes line endings", mixed.eol === "crlf" && mixed.shown === "CRLF (mixed)", js(mixed));
 
   const u16 = await cdp.run(`
     const w = window.textlite.workspace;

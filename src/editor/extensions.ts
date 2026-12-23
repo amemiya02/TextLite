@@ -39,13 +39,14 @@ import {
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { indentationMarkers } from "@replit/codemirror-indentation-markers";
-import { showMinimap } from "@replit/codemirror-minimap";
 import type { Settings } from "../core/settings";
-import { icon } from "../core/util";
+import { icon } from "../ui/dom";
 import { bookmarks } from "./bookmarks";
 import { clipboardObserver } from "./clipboard";
-import { closeFind, createFindPanel, searchScope } from "./findPanel";
+import { closeFind, createFindPanel } from "./findPanel";
 import { isRecording, macroRecorder } from "./macros";
+import { searchScope } from "./matches";
+import { minimap } from "./minimap";
 
 export interface DocConfig {
   indentSize: number;
@@ -169,11 +170,7 @@ const smartTab: Command = (view) => {
   return true;
 };
 
-const minimap = showMinimap.compute([], () => ({
-  create: () => ({ dom: document.createElement("div") }),
-  displayText: "blocks",
-  showOverlay: "mouse-over",
-}));
+const overview = minimap(highlightStyle);
 
 const foldMarkers = foldGutter({
   markerDOM(open) {
@@ -205,7 +202,7 @@ export function initEditor(hooks: EditorHooks): void {
     highlightSpecialChars(),
     highlightSelectionMatches({ minSelectionLength: 2 }),
     syntaxHighlighting(highlightStyle),
-    search({ top: true, createPanel: createFindPanel }),
+    search({ top: true, literal: true, createPanel: createFindPanel }),
     searchScope,
     bookmarks,
     editorTheme,
@@ -248,7 +245,7 @@ function configured(s: Settings, d: DocConfig, dark: boolean): [Compartment, Ext
     [cmp.indent, [EditorState.tabSize.of(d.indentSize), indentUnit.of(d.insertSpaces ? " ".repeat(d.indentSize) : "\t")]],
     [cmp.wrap, s.wordWrap ? EditorView.lineWrapping : []],
     [cmp.gutters, s.lineNumbers ? [lineNumbers(), foldMarkers, highlightActiveLineGutter()] : []],
-    [cmp.minimap, s.minimap && rich ? minimap : []],
+    [cmp.minimap, s.minimap ? overview : []],
     [
       cmp.guides,
       s.indentGuides && rich

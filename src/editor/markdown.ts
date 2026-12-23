@@ -6,7 +6,7 @@ import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { highlightCode, type Highlighter } from "@lezer/highlight";
 import { GFM, parser } from "@lezer/markdown";
-import { h } from "../core/util";
+import { h } from "../ui/dom";
 
 type SyntaxNode = ReturnType<ReturnType<typeof parser.parse>["resolve"]>;
 

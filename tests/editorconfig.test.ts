@@ -255,7 +255,7 @@ describe("resolution", () => {
   });
 
   it("ignores invalid values and junk", async () => {
-    const body = "[*]\nend_of_line=cr\ncharset=constructor\nindent_style=both\ntrim_trailing_whitespace=yes\n__proto__=1\n\0\n[[[\n=";
+    const body = "[*]\nend_of_line=vt\ncharset=constructor\nindent_style=both\ntrim_trailing_whitespace=yes\n__proto__=1\n\0\n[[[\n=";
     expect(await resolve(body)).toEqual({});
   });
 

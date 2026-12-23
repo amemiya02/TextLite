@@ -3,7 +3,8 @@
 import { isolateHistory } from "@codemirror/commands";
 import { ChangeSet, countColumn, EditorSelection, findColumn, Prec, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
-import { Emitter, h, isMac } from "../core/util";
+import { Emitter, isMac } from "../core/util";
+import { h } from "../ui/dom";
 import { bookmarkLines, withBookmarks } from "./bookmarks";
 
 interface KeyStep {
@@ -19,7 +20,9 @@ export type MacroStep = { text: string } | KeyStep | { command: string };
 
 const MAX_STEPS = 10_000;
 const MAX_RUNS = 100_000;
-const TIME_LIMIT_MS = 10_000;
+/** How long playback may keep the window waiting before it shows progress, and how often it lets it breathe from then on. */
+const PATIENCE_MS = 250;
+const SLICE_MS = 50;
 const PASSIVE_KEYS = new Set([
   "Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "NumLock", "ScrollLock", "Dead", "Process", "Unidentified",
 ]);
@@ -119,9 +122,11 @@ export interface MacroHost {
   /** Resolves to false if the command failed. */
   runCommand(id: string): Promise<boolean>;
   withStage<T>(view: EditorView, fn: () => Promise<T>): Promise<T>;
+  /** Shows that the macro is still playing. The user must not be able to edit meanwhile, only to cancel. */
+  progress(onCancel: () => void): { update(text: string): void; close(): void };
 }
 
-export type PlayResult = { runs: number; stopped: "done" | "blocked" | "limit" | "conflict" };
+export type PlayResult = { runs: number; stopped: "done" | "blocked" | "limit" | "conflict" | "cancelled" };
 
 /** Up and Down by text line: a hidden view has no reliable layout, and a macro should not depend on wrapping. */
 function moveByLine(view: EditorView, forward: boolean, extend: boolean): boolean {
@@ -212,8 +217,22 @@ export async function playMacro(host: MacroHost, steps: readonly MacroStep[], ti
   };
 
   const limit = times === "end" ? MAX_RUNS : Math.min(times, MAX_RUNS);
-  const deadline = performance.now() + TIME_LIMIT_MS;
+  const started = performance.now();
+  let breath = started;
+  const shown: { progress?: ReturnType<MacroHost["progress"]> } = {};
+  let cancelled = false;
   let runs = 0;
+
+  /** Now and then lets the window draw and react. */
+  const breathe = async (): Promise<void> => {
+    const now = performance.now();
+    if (now - started < PATIENCE_MS || now - breath < SLICE_MS) return;
+    shown.progress ??= host.progress(() => (cancelled = true));
+    shown.progress.update(`Played ${runs.toLocaleString()} times so far.`);
+    await new Promise((resolve) => setTimeout(resolve));
+    breath = performance.now();
+  };
+
   let stopped: PlayResult["stopped"] = "done";
   let end: EditorState;
   try {
@@ -237,16 +256,19 @@ export async function playMacro(host: MacroHost, steps: readonly MacroStep[], ti
           return;
         }
         if (times === "end" && state.doc.length - head >= before.doc.length - from) return;
-        if (performance.now() > deadline) break;
+        await breathe();
+        if (cancelled) return;
       }
-      if (runs < Number(times === "end" ? Infinity : times)) stopped = "limit";
+      if (times === "end" || runs < times) stopped = "limit";
     });
     end = stage.state;
   } finally {
+    shown.progress?.close();
     stage.destroy();
     parent.remove();
   }
 
+  if (cancelled) return { runs: 0, stopped: "cancelled" };
   if (view.state.doc !== start.doc) return { runs: 0, stopped: "conflict" };
   const marks = bookmarkLines(end);
   const changes = composeAll(sets, start.doc.length);

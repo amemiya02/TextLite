@@ -5,7 +5,7 @@
 // icon spans created before the chunk finishes loading are upgraded in place
 // as soon as it resolves; every icon name shares one lazily inserted CSS rule.
 
-import { findLanguage } from "../editor/languages";
+import { findLanguage } from "../core/languages";
 
 const DEFAULT_ICON = "file";
 

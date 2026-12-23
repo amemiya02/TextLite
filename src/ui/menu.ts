@@ -1,11 +1,11 @@
 // Popup menus, used by the menu bar and by context menus.
 
 import { commandKey, getCommand, keyLabel, runCommand } from "../core/commands";
-import { clamp, h, icon } from "../core/util";
+import { clamp } from "../core/util";
+import { h, icon } from "./dom";
 
 export type MenuEntry =
   | "-"
-  | "separator"
   | string
   | { command: string; label?: string }
   | { label: string; run: () => unknown; key?: string; checked?: boolean; disabled?: boolean; danger?: boolean };
@@ -13,7 +13,8 @@ export type MenuEntry =
 interface ResolvedItem {
   label: string;
   key: string;
-  checked: boolean;
+  /** Undefined for what cannot be switched on and off. */
+  checked: boolean | undefined;
   disabled: boolean;
   danger: boolean;
   run: () => unknown;
@@ -28,15 +29,17 @@ export interface MenuOptions {
   onNavigate?: (direction: -1 | 1) => void;
   minWidth?: number;
   owner?: HTMLElement;
-  /** Skip open animation when switching directly from another open menubar menu. */
+  /** Without the opening animation, for changing from one menu of the menu bar to the next. */
   instant?: boolean;
+  /** Opened from the keyboard: the first item is selected. */
+  selectFirst?: boolean;
 }
 
 let current: MenuHandle | null = null;
 export const menuOpen = (): boolean => current != null;
 export const closeMenu = (): void => current?.close();
 
-function resolve(entry: Exclude<MenuEntry, "-" | "separator">): ResolvedItem | null {
+function resolve(entry: Exclude<MenuEntry, "-">): ResolvedItem | null {
   if (typeof entry === "string" || "command" in entry) {
     const id = typeof entry === "string" ? entry : entry.command;
     const command = getCommand(id);
@@ -44,7 +47,7 @@ function resolve(entry: Exclude<MenuEntry, "-" | "separator">): ResolvedItem | n
     return {
       label: typeof entry === "string" ? command.title : (entry.label ?? command.title),
       key: keyLabel(commandKey(command)),
-      checked: command.checked?.() ?? false,
+      checked: command.checked?.(),
       disabled: command.enabled ? !command.enabled() : false,
       danger: false,
       run: () => runCommand(command.id),
@@ -53,7 +56,7 @@ function resolve(entry: Exclude<MenuEntry, "-" | "separator">): ResolvedItem | n
   return {
     label: entry.label,
     key: keyLabel(entry.key),
-    checked: !!entry.checked,
+    checked: entry.checked,
     disabled: !!entry.disabled,
     danger: !!entry.danger,
     run: entry.run,
@@ -68,10 +71,10 @@ export function openMenu(
   closeMenu();
 
   const items: { el: HTMLElement; item: ResolvedItem }[] = [];
-  const popup = h("div", { class: `menu-popup${options.instant ? " instant" : ""}`, role: "menu" });
+  const popup = h("div", { class: `menu-popup${options.instant ? " instant" : ""}`, role: "menu", tabIndex: -1 });
   let lastWasSep = true;
   for (const entry of entries) {
-    if (entry === "-" || entry === "separator") {
+    if (entry === "-") {
       if (!lastWasSep) popup.append(h("div", { class: "menu-separator", role: "separator" }));
       lastWasSep = true;
       continue;
@@ -84,7 +87,9 @@ export function openMenu(
       "div",
       {
         class: `menu-item${item.disabled ? " disabled" : ""}${item.danger ? " danger" : ""}`,
-        role: "menuitem",
+        role: item.checked == null ? "menuitem" : "menuitemcheckbox",
+        "aria-checked": item.checked == null ? null : String(item.checked),
+        id: `menu-item-${idx}`,
         dataset: { idx: String(idx) },
         "aria-disabled": String(item.disabled),
       },
@@ -104,6 +109,7 @@ export function openMenu(
     selected = index;
     items[selected]?.el.classList.add("selected");
     items[selected]?.el.scrollIntoView({ block: "nearest" });
+    popup.setAttribute("aria-activedescendant", `menu-item-${index}`);
   };
   const move = (delta: number) => {
     if (!items.length) return;
@@ -161,9 +167,11 @@ export function openMenu(
   function close(): void {
     if (closed) return;
     closed = true;
+    const focused = popup.contains(document.activeElement);
     popup.remove();
+    if (focused && before?.isConnected) before.focus({ preventScroll: true });
     window.removeEventListener("keydown", onKey, true);
-    window.removeEventListener("mousedown", onPointer, true);
+    window.removeEventListener("pointerdown", onPointer, true);
     window.removeEventListener("blur", close);
     window.removeEventListener("resize", close);
     if (current === handle) current = null;
@@ -173,6 +181,9 @@ export function openMenu(
   popup.addEventListener("mousedown", (e) => e.preventDefault());
   popup.addEventListener("contextmenu", (e) => e.preventDefault());
   document.body.append(popup);
+  // Where the focus is, screen readers follow the selected item.
+  const before = document.activeElement as HTMLElement | null;
+  popup.focus({ preventScroll: true });
 
   const rect = popup.getBoundingClientRect();
   let x: number;
@@ -191,11 +202,12 @@ export function openMenu(
   popup.style.top = `${clamp(y, 4, Math.max(4, window.innerHeight - rect.height - 4))}px`;
 
   window.addEventListener("keydown", onKey, true);
-  window.addEventListener("mousedown", onPointer, true);
+  window.addEventListener("pointerdown", onPointer, true);
   window.addEventListener("blur", close);
   window.addEventListener("resize", close);
 
   const handle = { close };
   current = handle;
+  if (options.selectFirst) move(1);
   return handle;
 }
