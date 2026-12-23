@@ -4,7 +4,7 @@ All notable changes to TextLite are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.4.1] - 2026-12-23
 
 ### Added
 
@@ -229,6 +229,7 @@ First public release.
 - Single-instance behaviour and file associations for common text formats.
 - Windows x64 installers (NSIS setup program and MSI).
 
+[0.4.1]: https://github.com/amemiya02/TextLite/releases/tag/v0.4.1
 [0.4.0]: https://github.com/amemiya02/TextLite/releases/tag/v0.4.0
 [0.3.1]: https://github.com/amemiya02/TextLite/releases/tag/v0.3.1
 [0.3.0]: https://github.com/amemiya02/TextLite/releases/tag/v0.3.0
